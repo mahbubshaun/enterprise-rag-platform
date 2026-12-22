@@ -1,0 +1,310 @@
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+
+from app.core.database import get_db_connection
+from app.core.security import AuthenticatedUser, get_current_user, require_roles
+from app.models.schemas import (
+    DbDumpImportRequest,
+    DocumentChunkOut,
+    DocumentSummary,
+    NotionImportRequest,
+)
+from app.services.ingestion import (
+    IngestionService,
+    extract_text_from_pdf,
+    parse_db_dump,
+    parse_notion_content,
+)
+from app.services.vector_store import get_vector_store
+
+router = APIRouter(prefix="/api/documents", tags=["Documents & Ingestion"])
+
+
+def _record_audit(
+    user: AuthenticatedUser,
+    action: str,
+    resource: str,
+    metadata: dict,
+    latency_ms: float,
+) -> None:
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_logs (id, tenant_id, user_id, user_email, action, resource, metadata_json, latency_ms, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"aud_{uuid.uuid4().hex[:12]}",
+                user.tenant_id,
+                user.user_id,
+                user.email,
+                action,
+                resource,
+                json.dumps(metadata),
+                round(latency_ms, 2),
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+
+
+@router.get("", response_model=list[DocumentSummary])
+def list_documents(
+    source_type: Optional[str] = Query(default=None),
+    department: Optional[str] = Query(default=None),
+    confidentiality: Optional[str] = Query(default=None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[DocumentSummary]:
+    """Lists documents strictly scoped to the authenticated user's tenant."""
+    sql = "SELECT * FROM documents WHERE tenant_id = ?"
+    params: list[str] = [user.tenant_id]
+
+    if source_type:
+        sql += " AND source_type = ?"
+        params.append(source_type)
+    if department:
+        sql += " AND department = ?"
+        params.append(department)
+    if confidentiality:
+        sql += " AND confidentiality = ?"
+        params.append(confidentiality)
+
+    sql += " ORDER BY created_at DESC"
+
+    with get_db_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    return [
+        DocumentSummary(
+            id=r["id"],
+            tenant_id=r["tenant_id"],
+            title=r["title"],
+            filename=r["filename"],
+            source_type=r["source_type"],
+            department=r["department"],
+            confidentiality=r["confidentiality"],
+            tags=json.loads(r["tags_json"]),
+            chunk_count=r["chunk_count"],
+            char_count=r["char_count"],
+            status=r["status"],
+            created_at=r["created_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.post("/upload", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
+async def upload_file(
+    file: UploadFile = File(...),
+    title: Optional[str] = Form(default=None),
+    source_type: Optional[str] = Form(default=None),
+    department: str = Form(default="General"),
+    confidentiality: str = Form(default="Internal"),
+    tags: str = Form(default=""),
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin", "member")),
+) -> DocumentSummary:
+    """
+    Uploads and indexes a PDF, Notion export (.md/.html/.txt), or Database Dump (.sql/.csv/.json)
+    into the authenticated tenant's isolated vector namespace.
+    """
+    t0 = time.perf_counter()
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    filename = file.filename or "untitled.txt"
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt"
+
+    inferred_source = source_type
+    if not inferred_source:
+        if ext == "pdf":
+            inferred_source = "pdf"
+        elif ext in ("sql", "csv", "json"):
+            inferred_source = "db_dump"
+        else:
+            inferred_source = "notion"
+
+    try:
+        if ext == "pdf":
+            sections = [(p, txt) for p, txt in extract_text_from_pdf(raw_bytes)]
+            if not sections:
+                raise ValueError("PDF contains no extractable text layer.")
+        else:
+            decoded = raw_bytes.decode("utf-8", errors="replace")
+            if inferred_source == "db_dump":
+                fmt = ext if ext in ("sql", "csv", "json") else "sql"
+                sections = [(None, parse_db_dump(decoded, fmt))]
+            else:
+                sections = [(None, parse_notion_content(decoded))]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse file: {exc}") from exc
+
+    tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    doc_title = (title or filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")).strip()
+
+    ingestor = IngestionService()
+    doc = ingestor.ingest_document(
+        tenant_id=user.tenant_id,
+        uploaded_by=user.user_id,
+        title=doc_title,
+        filename=filename,
+        source_type=inferred_source,
+        department=department,
+        confidentiality=confidentiality,
+        tags=tag_list,
+        text_sections=sections,
+    )
+
+    latency = (time.perf_counter() - t0) * 1000.0
+    _record_audit(
+        user,
+        "DOCUMENT_UPLOADED",
+        f"document:{doc['id']}",
+        {"filename": filename, "source_type": inferred_source, "chunks": doc["chunk_count"]},
+        latency,
+    )
+    return DocumentSummary(**doc)
+
+
+@router.post("/notion", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
+def import_notion_page(
+    req: NotionImportRequest,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin", "member")),
+) -> DocumentSummary:
+    """Ingests a Notion page (Markdown/HTML/JSON) directly into the tenant's hybrid index."""
+    t0 = time.perf_counter()
+    processed = parse_notion_content(req.content)
+    filename = f"notion_{req.title.lower().replace(' ', '_')[:40]}.md"
+
+    ingestor = IngestionService()
+    doc = ingestor.ingest_document(
+        tenant_id=user.tenant_id,
+        uploaded_by=user.user_id,
+        title=req.title,
+        filename=filename,
+        source_type="notion",
+        department=req.department,
+        confidentiality=req.confidentiality,
+        tags=req.tags,
+        text_sections=[(None, processed)],
+        extra_metadata={"notion_url": req.notion_url} if req.notion_url else None,
+    )
+    latency = (time.perf_counter() - t0) * 1000.0
+    _record_audit(
+        user,
+        "NOTION_PAGE_IMPORTED",
+        f"document:{doc['id']}",
+        {"title": req.title, "chunks": doc["chunk_count"]},
+        latency,
+    )
+    return DocumentSummary(**doc)
+
+
+@router.post("/db-dump", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
+def import_db_dump(
+    req: DbDumpImportRequest,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin", "member")),
+) -> DocumentSummary:
+    """Ingests a SQL, CSV, or JSON database dump into the tenant's hybrid index."""
+    t0 = time.perf_counter()
+    processed = parse_db_dump(req.content, req.format)
+    filename = f"{req.title.lower().replace(' ', '_')[:40]}.{req.format}"
+
+    ingestor = IngestionService()
+    doc = ingestor.ingest_document(
+        tenant_id=user.tenant_id,
+        uploaded_by=user.user_id,
+        title=req.title,
+        filename=filename,
+        source_type="db_dump",
+        department=req.department,
+        confidentiality=req.confidentiality,
+        tags=req.tags,
+        text_sections=[(None, processed)],
+        extra_metadata={"dump_format": req.format},
+    )
+    latency = (time.perf_counter() - t0) * 1000.0
+    _record_audit(
+        user,
+        "DB_DUMP_IMPORTED",
+        f"document:{doc['id']}",
+        {"title": req.title, "format": req.format, "chunks": doc["chunk_count"]},
+        latency,
+    )
+    return DocumentSummary(**doc)
+
+
+@router.get("/{document_id}/chunks", response_model=list[DocumentChunkOut])
+def get_document_chunks(
+    document_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[DocumentChunkOut]:
+    """Returns indexed chunks for a document, strictly verifying tenant ownership."""
+    with get_db_connection() as conn:
+        doc = conn.execute(
+            "SELECT id FROM documents WHERE id = ? AND tenant_id = ?",
+            (document_id, user.tenant_id),
+        ).fetchone()
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found in your organization.")
+
+        rows = conn.execute(
+            """
+            SELECT id, document_id, chunk_index, content, metadata_json, token_count
+            FROM document_chunks
+            WHERE document_id = ? AND tenant_id = ?
+            ORDER BY chunk_index ASC
+            """,
+            (document_id, user.tenant_id),
+        ).fetchall()
+
+    return [
+        DocumentChunkOut(
+            id=r["id"],
+            document_id=r["document_id"],
+            chunk_index=r["chunk_index"],
+            content=r["content"],
+            metadata=json.loads(r["metadata_json"]),
+            token_count=r["token_count"],
+        )
+        for r in rows
+    ]
+
+
+@router.delete("/{document_id}", status_code=status.HTTP_200_OK)
+def delete_document(
+    document_id: str,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin")),
+) -> dict[str, str]:
+    """Deletes a document and its vectors strictly within the authenticated tenant's scope."""
+    with get_db_connection() as conn:
+        doc = conn.execute(
+            "SELECT id, title FROM documents WHERE id = ? AND tenant_id = ?",
+            (document_id, user.tenant_id),
+        ).fetchone()
+        if not doc:
+            raise HTTPException(status_code=404, detail="Document not found in your organization.")
+
+        conn.execute(
+            "DELETE FROM documents WHERE id = ? AND tenant_id = ?",
+            (document_id, user.tenant_id),
+        )
+
+    get_vector_store().delete_document(user.tenant_id, document_id)
+    _record_audit(
+        user,
+        "DOCUMENT_DELETED",
+        f"document:{document_id}",
+        {"title": doc["title"]},
+        0.0,
+    )
+    return {"status": "deleted", "document_id": document_id}
+

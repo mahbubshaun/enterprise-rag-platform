@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from app.api.query import _to_retrieved_chunks
+from app.core.database import get_db_connection
+from app.core.security import AuthenticatedUser, get_current_user
+from app.models.schemas import (
+    ChatMessageOut,
+    ChatMessageRequest,
+    ChatSessionCreate,
+    ChatSessionSummary,
+    ChatTurnResponse,
+    RetrievedChunk,
+)
+from app.services.rag_pipeline import RAGPipeline
+
+router = APIRouter(prefix="/api/chat", tags=["Production RAG Chatbot"])
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _auto_title(message: str) -> str:
+    cleaned = " ".join(message.strip().split())
+    return cleaned[:56] + ("..." if len(cleaned) > 56 else "")
+
+
+@router.get("/sessions", response_model=list[ChatSessionSummary])
+def list_chat_sessions(
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[ChatSessionSummary]:
+    """Lists chat threads strictly scoped to the authenticated tenant and user."""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.tenant_id, s.title, s.created_at, s.updated_at,
+                   COUNT(m.id) AS message_count
+            FROM chat_sessions s
+            LEFT JOIN chat_messages m ON s.id = m.session_id
+            WHERE s.tenant_id = ? AND s.user_id = ?
+            GROUP BY s.id
+            ORDER BY s.updated_at DESC
+            """,
+            (user.tenant_id, user.user_id),
+        ).fetchall()
+
+    return [
+        ChatSessionSummary(
+            id=r["id"],
+            tenant_id=r["tenant_id"],
+            title=r["title"],
+            message_count=r["message_count"],
+            created_at=r["created_at"],
+            updated_at=r["updated_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.post("/sessions", response_model=ChatSessionSummary, status_code=status.HTTP_201_CREATED)
+def create_chat_session(
+    req: Optional[ChatSessionCreate] = None,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ChatSessionSummary:
+    session_id = f"chat_{uuid.uuid4().hex[:12]}"
+    now = _utc_now()
+    title = (req.title.strip() if req and req.title else None) or "New Conversation"
+
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO chat_sessions (id, tenant_id, user_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (session_id, user.tenant_id, user.user_id, title, now, now),
+        )
+
+    return ChatSessionSummary(
+        id=session_id,
+        tenant_id=user.tenant_id,
+        title=title,
+        message_count=0,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+@router.get("/sessions/{session_id}/messages", response_model=list[ChatMessageOut])
+def get_session_messages(
+    session_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[ChatMessageOut]:
+    with get_db_connection() as conn:
+        sess = conn.execute(
+            "SELECT id FROM chat_sessions WHERE id = ? AND tenant_id = ? AND user_id = ?",
+            (session_id, user.tenant_id, user.user_id),
+        ).fetchone()
+        if not sess:
+            raise HTTPException(status_code=404, detail="Chat session not found in your workspace.")
+
+        rows = conn.execute(
+            """
+            SELECT id, session_id, role, content, citations_json, metadata_json, latency_ms, created_at
+            FROM chat_messages
+            WHERE session_id = ? AND tenant_id = ?
+            ORDER BY created_at ASC
+            """,
+            (session_id, user.tenant_id),
+        ).fetchall()
+
+    return [
+        ChatMessageOut(
+            id=r["id"],
+            session_id=r["session_id"],
+            role=r["role"],
+            content=r["content"],
+            citations=[RetrievedChunk(**c) for c in json.loads(r["citations_json"])],
+            metadata=json.loads(r["metadata_json"]),
+            latency_ms=r["latency_ms"],
+            created_at=r["created_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.post("/sessions/{session_id}/messages", response_model=ChatTurnResponse)
+def send_chat_message(
+    session_id: str,
+    req: ChatMessageRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> ChatTurnResponse:
+    """
+    Executes a multi-turn, context-aware Hybrid RAG turn within a tenant-isolated chat session.
+    """
+    with get_db_connection() as conn:
+        sess = conn.execute(
+            "SELECT id, title FROM chat_sessions WHERE id = ? AND tenant_id = ? AND user_id = ?",
+            (session_id, user.tenant_id, user.user_id),
+        ).fetchone()
+        if not sess:
+            raise HTTPException(status_code=404, detail="Chat session not found in your workspace.")
+
+        prior_rows = conn.execute(
+            """
+            SELECT role, content FROM chat_messages
+            WHERE session_id = ? AND tenant_id = ?
+            ORDER BY created_at ASC
+            """,
+            (session_id, user.tenant_id),
+        ).fetchall()
+
+    history = [{"role": r["role"], "content": r["content"]} for r in prior_rows]
+    filters_dict = req.filters.model_dump(exclude_none=True) if req.filters else {}
+
+    pipeline = RAGPipeline()
+    output = pipeline.run(
+        tenant_id=user.tenant_id,
+        query=req.message,
+        search_mode=req.search_mode,
+        hybrid_alpha=req.hybrid_alpha,
+        top_k=req.top_k,
+        filters=filters_dict,
+        history=history,
+        tenant_name=user.tenant_name,
+        allow_conversational_bypass=True,
+    )
+
+    citations = _to_retrieved_chunks(output["results"])
+    user_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+    asst_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+    now_user = _utc_now()
+    now_asst = _utc_now()
+
+    new_title = sess["title"]
+    if len(prior_rows) == 0 and sess["title"] == "New Conversation":
+        new_title = _auto_title(req.message)
+
+    asst_meta = {
+        "search_mode": req.search_mode,
+        "hybrid_alpha": req.hybrid_alpha,
+        "provider": output["provider"],
+        "llm_model": output["llm_model"],
+        "retrieval_latency_ms": output["retrieval_latency_ms"],
+        "effective_query": output["effective_query"],
+        "filters": filters_dict,
+    }
+
+    with get_db_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO chat_messages (id, session_id, tenant_id, role, content, citations_json, metadata_json, latency_ms, created_at)
+            VALUES (?, ?, ?, 'user', ?, '[]', ?, 0.0, ?)
+            """,
+            (user_msg_id, session_id, user.tenant_id, req.message, json.dumps({"filters": filters_dict}), now_user),
+        )
+        conn.execute(
+            """
+            INSERT INTO chat_messages (id, session_id, tenant_id, role, content, citations_json, metadata_json, latency_ms, created_at)
+            VALUES (?, ?, ?, 'assistant', ?, ?, ?, ?, ?)
+            """,
+            (
+                asst_msg_id,
+                session_id,
+                user.tenant_id,
+                output["answer"],
+                json.dumps([c.model_dump() for c in citations]),
+                json.dumps(asst_meta),
+                output["latency_ms"],
+                now_asst,
+            ),
+        )
+        conn.execute(
+            "UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ? AND tenant_id = ?",
+            (new_title, now_asst, session_id, user.tenant_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO audit_logs (id, tenant_id, user_id, user_email, action, resource, metadata_json, latency_ms, created_at)
+            VALUES (?, ?, ?, ?, 'RAG_CHAT_TURN', ?, ?, ?, ?)
+            """,
+            (
+                f"aud_{uuid.uuid4().hex[:12]}",
+                user.tenant_id,
+                user.user_id,
+                user.email,
+                f"chat:{session_id}",
+                json.dumps({"query": req.message[:180], "hits": len(citations), "mode": req.search_mode}),
+                output["latency_ms"],
+                now_asst,
+            ),
+        )
+
+    return ChatTurnResponse(
+        session_id=session_id,
+        session_title=new_title,
+        effective_query=output["effective_query"],
+        user_message=ChatMessageOut(
+            id=user_msg_id,
+            session_id=session_id,
+            role="user",
+            content=req.message,
+            citations=[],
+            metadata={"filters": filters_dict},
+            latency_ms=0.0,
+            created_at=now_user,
+        ),
+        assistant_message=ChatMessageOut(
+            id=asst_msg_id,
+            session_id=session_id,
+            role="assistant",
+            content=output["answer"],
+            citations=citations,
+            metadata=asst_meta,
+            latency_ms=output["latency_ms"],
+            created_at=now_asst,
+        ),
+    )
+
+
+@router.delete("/sessions/{session_id}")
+def delete_chat_session(
+    session_id: str,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, str]:
+    with get_db_connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM chat_sessions WHERE id = ? AND tenant_id = ? AND user_id = ?",
+            (session_id, user.tenant_id, user.user_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Chat session not found in your workspace.")
+    return {"status": "deleted", "session_id": session_id}
+

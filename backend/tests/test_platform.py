@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import os
+import tempfile
+import pytest
+from fastapi.testclient import TestClient
+
+# Configure isolated temporary database before importing app
+_tmp_dir = tempfile.mkdtemp(prefix="aegisrag_test_")
+os.environ["DATABASE_PATH"] = os.path.join(_tmp_dir, "test_aegisrag.db")
+os.environ["VECTOR_STORE_PROVIDER"] = "local"
+os.environ["GEMINI_API_KEY"] = ""
+os.environ["OPENAI_API_KEY"] = ""
+
+from app.main import app  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+def _login(client: TestClient, email: str, password: str = "DemoPassword123!") -> dict:
+    resp = client.post("/api/auth/login", json={"email": email, "password": password})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_health_and_demo_tenants(client: TestClient):
+    h = client.get("/api/health")
+    assert h.status_code == 200
+    assert h.json()["status"] == "healthy"
+
+    demos = client.get("/api/auth/demo-tenants")
+    assert demos.status_code == 200
+    data = demos.json()
+    assert len(data) == 2
+    slugs = {d["tenant_slug"] for d in data}
+    assert slugs == {"acme-fintech", "vanguard-biolabs"}
+
+
+def test_jwt_auth_required(client: TestClient):
+    assert client.get("/api/documents").status_code == 401
+    assert client.post("/api/query", json={"query": "SOC2 encryption"}).status_code == 401
+
+
+def test_strict_multi_tenant_isolation(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    bio_auth = _login(client, "dr.marcus.vance@vanguardbio.org")
+
+    acme_headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+    bio_headers = {"Authorization": f"Bearer {bio_auth['access_token']}"}
+
+    # Acme lists only Acme documents
+    acme_docs = client.get("/api/documents", headers=acme_headers).json()
+    bio_docs = client.get("/api/documents", headers=bio_headers).json()
+    assert len(acme_docs) >= 3
+    assert len(bio_docs) >= 3
+
+    acme_ids = {d["id"] for d in acme_docs}
+    bio_ids = {d["id"] for d in bio_docs}
+    assert acme_ids.isdisjoint(bio_ids)
+
+    # Acme cannot inspect or delete Vanguard BioLabs' document
+    bio_doc_id = bio_docs[0]["id"]
+    assert client.get(f"/api/documents/{bio_doc_id}/chunks", headers=acme_headers).status_code == 404
+    assert client.delete(f"/api/documents/{bio_doc_id}", headers=acme_headers).status_code == 404
+
+    # Acme querying for Vanguard's secret compound VB-774 must NOT return Vanguard's docs
+    q_resp = client.post(
+        "/api/query",
+        headers=acme_headers,
+        json={"query": "What is the dosage regimen for Compound VB-774?", "search_mode": "hybrid"},
+    )
+    assert q_resp.status_code == 200
+    for cite in q_resp.json()["citations"]:
+        assert cite["document_id"] not in bio_ids
+        assert "VB-774" not in cite["content"]
+
+
+def test_hybrid_search_and_metadata_filtering(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+
+    # Exact identifier + semantic query: CB-409 circuit breaker failover
+    resp = client.post(
+        "/api/query",
+        headers=headers,
+        json={
+            "query": "What triggers circuit breaker error code CB-409?",
+            "search_mode": "hybrid",
+            "hybrid_alpha": 0.6,
+            "top_k": 3,
+            "filters": {"source_type": "notion"},
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["citations"]) >= 1
+    assert all(c["source_type"] == "notion" for c in body["citations"])
+    assert "CB-409" in body["citations"][0]["content"]
+    assert body["citations"][0]["bm25_score"] > 0
+    assert body["citations"][0]["rrf_score"] > 0
+
+    # Compare endpoint returns BM25, Dense, and Hybrid side-by-side
+    cmp = client.post(
+        "/api/query/compare",
+        headers=headers,
+        json={"query": "AES-256-GCM encryption KMS rotation", "top_k": 3},
+    )
+    assert cmp.status_code == 200
+    cmp_data = cmp.json()
+    assert len(cmp_data["hybrid_top"]) >= 1
+    assert len(cmp_data["bm25_top"]) >= 1
+    assert len(cmp_data["dense_top"]) >= 1
+
+
+def test_register_new_tenant_ingest_and_query(client: TestClient):
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "organization_name": "Helios Aerospace",
+            "full_name": "Elena Rostova",
+            "email": "elena@heliosaero.com",
+            "password": "StrongPassword99!",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    token = reg.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Brand new tenant has 0 documents (strict isolation)
+    assert client.get("/api/documents", headers=headers).json() == []
+
+    # Import Notion page
+    notion_resp = client.post(
+        "/api/documents/notion",
+        headers=headers,
+        json={
+            "title": "Orbital Telemetry Protocol",
+            "content": "Satellite telemetry packets use Ka-band 32GHz downlinks with Reed-Solomon FEC and 12ms jitter tolerance.",
+            "department": "Engineering",
+            "confidentiality": "Confidential",
+            "tags": ["telemetry", "ka-band"],
+        },
+    )
+    assert notion_resp.status_code == 201
+
+    # Import SQL DB Dump
+    db_resp = client.post(
+        "/api/documents/db-dump",
+        headers=headers,
+        json={
+            "title": "Launch Manifest DB",
+            "format": "csv",
+            "content": "mission_id,vehicle,payload_kg,launch_site\nHL-101,Valkyrie-9,4200,Vandenberg\n",
+            "department": "Operations",
+            "confidentiality": "Restricted",
+            "tags": ["manifest"],
+        },
+    )
+    assert db_resp.status_code == 201
+
+    # Query with metadata filter
+    q = client.post(
+        "/api/query",
+        headers=headers,
+        json={
+            "query": "What payload weight does Valkyrie-9 carry on mission HL-101?",
+            "filters": {"source_type": "db_dump"},
+        },
+    )
+    assert q.status_code == 200
+    assert "4200" in q.json()["answer"]
+
+    # Audit log & analytics populated
+    overview = client.get("/api/analytics/overview", headers=headers).json()
+    assert overview["total_documents"] == 2
+    assert overview["total_queries"] == 1
+
+
+def test_production_chatbot_multiturn_and_isolation(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    bio_auth = _login(client, "dr.marcus.vance@vanguardbio.org")
+
+    acme_headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+    bio_headers = {"Authorization": f"Bearer {bio_auth['access_token']}"}
+
+    # Create a chat session as Acme
+    sess = client.post("/api/chat/sessions", headers=acme_headers, json={})
+    assert sess.status_code == 201
+    session_id = sess.json()["id"]
+
+    # Turn 0: Conversational greeting should respond immediately without RAG citations
+    t0 = client.post(
+        f"/api/chat/sessions/{session_id}/messages",
+        headers=acme_headers,
+        json={"message": "hi"},
+    )
+    assert t0.status_code == 200
+    t0_data = t0.json()
+    assert t0_data["assistant_message"]["citations"] == []
+    assert t0_data["assistant_message"]["metadata"]["provider"] == "conversational-router"
+    assert "AegisRAG" in t0_data["assistant_message"]["content"]
+
+    # Turn 1: Ask about circuit breaker CB-409
+    t1 = client.post(
+        f"/api/chat/sessions/{session_id}/messages",
+        headers=acme_headers,
+        json={"message": "What triggers circuit breaker CB-409?"},
+    )
+    assert t1.status_code == 200
+    t1_data = t1.json()
+    assert "CB-409" in t1_data["assistant_message"]["content"] or any(
+        "CB-409" in c["content"] for c in t1_data["assistant_message"]["citations"]
+    )
+    assert t1_data["session_title"] != "New Conversation"
+
+    # Turn 2: Follow-up question relying on conversational context
+    t2 = client.post(
+        f"/api/chat/sessions/{session_id}/messages",
+        headers=acme_headers,
+        json={"message": "How fast does it reroute?"},
+    )
+    assert t2.status_code == 200
+    t2_data = t2.json()
+    assert "context:" in t2_data["effective_query"]
+    assert len(t2_data["assistant_message"]["citations"]) >= 1
+
+    # Verify history persisted (6 messages: 3 user + 3 assistant)
+    history = client.get(f"/api/chat/sessions/{session_id}/messages", headers=acme_headers).json()
+    assert len(history) == 6
+
+    # Strict cross-tenant isolation: Vanguard BioLabs cannot read or post to Acme's chat session
+    assert client.get(f"/api/chat/sessions/{session_id}/messages", headers=bio_headers).status_code == 404
+    assert (
+        client.post(
+            f"/api/chat/sessions/{session_id}/messages",
+            headers=bio_headers,
+            json={"message": "Steal Acme chat"},
+        ).status_code
+        == 404
+    )
+
+
+def test_gemini_provider_integration(monkeypatch):
+    """Verifies Gemini is prioritized for both chat synthesis and embeddings when GEMINI_API_KEY is set."""
+    from unittest.mock import MagicMock
+    from app.core.config import get_settings
+    from app.services.embeddings import EmbeddingService
+    from app.services.hybrid_search import HybridResult
+    from app.services.rag_pipeline import RAGPipeline
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key-123")
+    get_settings.cache_clear()
+    try:
+        emb_service = EmbeddingService()
+        rag = RAGPipeline()
+        assert emb_service.active_model_name == "gemini-embedding-001"
+        assert rag.active_llm_name == "gemini-2.5-flash"
+
+        # Mock httpx.Client.post for Gemini generateContent
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = {
+            "candidates": [
+                {"content": {"parts": [{"text": "Circuit breaker CB-409 trips at 1.5% error rate [1]."}]}}
+            ]
+        }
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def post(self, url, json=None, **kwargs):
+                assert "generativelanguage.googleapis.com" in url
+                assert "gemini-2.5-flash:generateContent" in url
+                assert "system_instruction" in json
+                return fake_resp
+
+        monkeypatch.setattr("app.services.rag_pipeline.httpx.Client", FakeClient)
+
+        sample_hit = HybridResult(
+            chunk_id="c1",
+            document_id="d1",
+            document_title="Runbook",
+            filename="runbook.md",
+            source_type="notion",
+            department="Engineering",
+            confidentiality="Internal",
+            chunk_index=0,
+            content="Circuit breaker CB-409 trips if error rate exceeds 1.5%.",
+            metadata={},
+            bm25_score=3.5,
+            dense_score=0.82,
+            rrf_score=0.95,
+            bm25_rank=1,
+            dense_rank=1,
+        )
+        answer = rag._generate_answer("What triggers CB-409?", [sample_hit])
+        assert "CB-409" in answer
+        assert "[1]" in answer
+    finally:
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        get_settings.cache_clear()
+
+
+
