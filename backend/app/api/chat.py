@@ -16,6 +16,7 @@ from app.models.schemas import (
     ChatSessionCreate,
     ChatSessionSummary,
     ChatTurnResponse,
+    FaithfulnessReport,
     RetrievedChunk,
 )
 from app.services.rag_pipeline import RAGPipeline
@@ -115,19 +116,24 @@ def get_session_messages(
             (session_id, user.tenant_id),
         ).fetchall()
 
-    return [
-        ChatMessageOut(
-            id=r["id"],
-            session_id=r["session_id"],
-            role=r["role"],
-            content=r["content"],
-            citations=[RetrievedChunk(**c) for c in json.loads(r["citations_json"])],
-            metadata=json.loads(r["metadata_json"]),
-            latency_ms=r["latency_ms"],
-            created_at=r["created_at"],
+    messages: list[ChatMessageOut] = []
+    for r in rows:
+        meta = json.loads(r["metadata_json"])
+        eval_data = meta.get("evaluation")
+        messages.append(
+            ChatMessageOut(
+                id=r["id"],
+                session_id=r["session_id"],
+                role=r["role"],
+                content=r["content"],
+                citations=[RetrievedChunk(**c) for c in json.loads(r["citations_json"])],
+                metadata=meta,
+                evaluation=FaithfulnessReport(**eval_data) if isinstance(eval_data, dict) else None,
+                latency_ms=r["latency_ms"],
+                created_at=r["created_at"],
+            )
         )
-        for r in rows
-    ]
+    return messages
 
 
 @router.post("/sessions/{session_id}/messages", response_model=ChatTurnResponse)
@@ -173,6 +179,8 @@ def send_chat_message(
     )
 
     citations = _to_retrieved_chunks(output["results"])
+    eval_data = output.get("evaluation")
+    eval_report = FaithfulnessReport(**eval_data) if eval_data else None
     user_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
     asst_msg_id = f"msg_{uuid.uuid4().hex[:12]}"
     now_user = _utc_now()
@@ -190,6 +198,7 @@ def send_chat_message(
         "retrieval_latency_ms": output["retrieval_latency_ms"],
         "effective_query": output["effective_query"],
         "filters": filters_dict,
+        "evaluation": eval_data,
     }
 
     with get_db_connection() as conn:
@@ -231,7 +240,14 @@ def send_chat_message(
                 user.user_id,
                 user.email,
                 f"chat:{session_id}",
-                json.dumps({"query": req.message[:180], "hits": len(citations), "mode": req.search_mode}),
+                json.dumps(
+                    {
+                        "query": req.message[:180],
+                        "hits": len(citations),
+                        "mode": req.search_mode,
+                        "faithfulness_score": eval_report.faithfulness_score if eval_report else None,
+                    }
+                ),
                 output["latency_ms"],
                 now_asst,
             ),
@@ -258,6 +274,7 @@ def send_chat_message(
             content=output["answer"],
             citations=citations,
             metadata=asst_meta,
+            evaluation=eval_report,
             latency_ms=output["latency_ms"],
             created_at=now_asst,
         ),

@@ -4,6 +4,7 @@ import {
   Bot,
   Building2,
   Database,
+  FlaskConical,
   GitCompare,
   Layers,
   LogOut,
@@ -13,6 +14,7 @@ import {
 import { api } from './api'
 import { AuthScreen } from './components/AuthScreen'
 import { DocumentHub } from './components/DocumentHub'
+import { EvalSuite } from './components/EvalSuite'
 import { FloatingChatWidget } from './components/FloatingChatWidget'
 import { HybridBenchmark } from './components/HybridBenchmark'
 import { ProductionChatbot } from './components/ProductionChatbot'
@@ -26,7 +28,7 @@ import type {
   UserProfile,
 } from './types'
 
-type NavTab = 'chat' | 'query' | 'documents' | 'benchmark' | 'security'
+type NavTab = 'chat' | 'query' | 'documents' | 'benchmark' | 'eval' | 'security'
 
 export const App: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null)
@@ -106,6 +108,7 @@ export const App: React.FC = () => {
     { id: 'query', label: 'RAG Query Console', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'documents', label: 'Knowledge Base', icon: <Database className="w-4 h-4" /> },
     { id: 'benchmark', label: 'Hybrid Benchmark', icon: <GitCompare className="w-4 h-4" /> },
+    { id: 'eval', label: 'Eval & Faithfulness', icon: <FlaskConical className="w-4 h-4" /> },
     { id: 'security', label: 'Security & Audit', icon: <Activity className="w-4 h-4" /> },
   ]
 
@@ -203,6 +206,7 @@ export const App: React.FC = () => {
             <DocumentHub documents={documents} onRefresh={loadWorkspaceData} />
           )}
           {activeTab === 'benchmark' && <HybridBenchmark />}
+          {activeTab === 'eval' && <EvalSuite user={user} onActivity={loadWorkspaceData} />}
           {activeTab === 'security' && (
             <SecurityTelemetry overview={overview} auditLogs={auditLogs} />
           )}

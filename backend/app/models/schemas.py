@@ -130,6 +130,28 @@ class RetrievedChunk(BaseModel):
     metadata: dict[str, Any]
 
 
+class ClaimVerification(BaseModel):
+    text: str
+    cited_ids: list[int] = Field(default_factory=list)
+    support_score: float
+    status: Literal["supported", "partial", "unsupported"]
+    unverified_literals: list[str] = Field(default_factory=list)
+
+
+class FaithfulnessReport(BaseModel):
+    faithfulness_score: float
+    citation_coverage: float
+    answer_relevance: float
+    context_precision: float
+    overall_score: float
+    hallucination_risk: Literal["low", "medium", "high"]
+    supported_claims: int
+    total_claims: int
+    invalid_citations: list[int] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    claims: list[ClaimVerification] = Field(default_factory=list)
+
+
 class QueryResponse(BaseModel):
     query: str
     answer: str
@@ -143,6 +165,7 @@ class QueryResponse(BaseModel):
     tenant_id: str
     filters_applied: dict[str, Any]
     citations: list[RetrievedChunk]
+    evaluation: Optional[FaithfulnessReport] = None
 
 
 class CompareSearchResponse(BaseModel):
@@ -169,6 +192,9 @@ class AnalyticsOverview(BaseModel):
     source_breakdown: dict[str, int]
     department_breakdown: dict[str, int]
     confidentiality_breakdown: dict[str, int]
+    total_eval_runs: int = 0
+    avg_eval_faithfulness: float = 0.0
+    avg_eval_pass_rate: float = 0.0
 
 
 class AuditLogItem(BaseModel):
@@ -211,6 +237,7 @@ class ChatMessageOut(BaseModel):
     content: str
     citations: list[RetrievedChunk] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    evaluation: Optional[FaithfulnessReport] = None
     latency_ms: float = 0.0
     created_at: str
 
@@ -221,5 +248,109 @@ class ChatTurnResponse(BaseModel):
     user_message: ChatMessageOut
     assistant_message: ChatMessageOut
     effective_query: str
+
+
+# --- Automated RAG Evaluation Suite ---
+
+class EvalTestCaseCreate(BaseModel):
+    question: str = Field(..., min_length=4, max_length=1000)
+    expected_answer: str = Field(..., min_length=4, max_length=2000)
+    expected_keywords: list[str] = Field(default_factory=list)
+    expected_source_type: Optional[Literal["pdf", "notion", "db_dump"]] = None
+    expected_document_title: Optional[str] = Field(default=None, max_length=200)
+
+
+class EvalTestCaseBulkImport(BaseModel):
+    cases: list[EvalTestCaseCreate] = Field(..., min_length=1, max_length=50)
+
+
+class EvalTestCaseOut(BaseModel):
+    id: str
+    tenant_id: str
+    question: str
+    expected_answer: str
+    expected_keywords: list[str]
+    expected_source_type: Optional[str] = None
+    expected_document_title: Optional[str] = None
+    created_by: str
+    created_at: str
+
+
+class EvalRunRequest(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=160)
+    search_mode: Literal["hybrid", "dense", "bm25"] = "hybrid"
+    hybrid_alpha: float = Field(default=0.6, ge=0.0, le=1.0)
+    top_k: int = Field(default=4, ge=1, le=12)
+    case_ids: Optional[list[str]] = None
+
+
+class EvalCaseResult(BaseModel):
+    case_id: str
+    question: str
+    expected_answer: str
+    generated_answer: str
+    passed: bool
+    keyword_recall: float
+    context_recall: float
+    expected_answer_similarity: float
+    matched_keywords: list[str] = Field(default_factory=list)
+    missing_keywords: list[str] = Field(default_factory=list)
+    latency_ms: float
+    evaluation: FaithfulnessReport
+    citations: list[RetrievedChunk] = Field(default_factory=list)
+
+
+class EvalRunSummary(BaseModel):
+    id: str
+    tenant_id: str
+    user_email: str
+    name: str
+    search_mode: str
+    hybrid_alpha: float
+    top_k: int
+    total_cases: int
+    passed_cases: int
+    pass_rate: float
+    avg_faithfulness: float
+    avg_citation_coverage: float
+    avg_answer_relevance: float
+    avg_context_recall: float
+    avg_keyword_recall: float
+    avg_latency_ms: float
+    created_at: str
+
+
+class EvalRunDetail(EvalRunSummary):
+    results: list[EvalCaseResult] = Field(default_factory=list)
+
+
+class EvalModeComparisonRequest(BaseModel):
+    hybrid_alpha: float = Field(default=0.6, ge=0.0, le=1.0)
+    top_k: int = Field(default=4, ge=1, le=12)
+    case_ids: Optional[list[str]] = None
+
+
+class EvalModeComparisonRow(BaseModel):
+    search_mode: Literal["bm25", "dense", "hybrid"]
+    run_id: str
+    total_cases: int
+    passed_cases: int
+    pass_rate: float
+    avg_faithfulness: float
+    avg_citation_coverage: float
+    avg_answer_relevance: float
+    avg_context_recall: float
+    avg_keyword_recall: float
+    avg_latency_ms: float
+
+
+class EvalModeComparisonResponse(BaseModel):
+    tenant_id: str
+    hybrid_alpha: float
+    top_k: int
+    total_cases: int
+    modes: list[EvalModeComparisonRow]
+    winner_mode: str
+
 
 

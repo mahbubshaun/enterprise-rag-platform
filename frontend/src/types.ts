@@ -76,6 +76,28 @@ export interface RetrievedChunk {
   metadata: Record<string, unknown>
 }
 
+export interface ClaimVerification {
+  text: string
+  cited_ids: number[]
+  support_score: number
+  status: 'supported' | 'partial' | 'unsupported'
+  unverified_literals: string[]
+}
+
+export interface FaithfulnessReport {
+  faithfulness_score: number
+  citation_coverage: number
+  answer_relevance: number
+  context_precision: number
+  overall_score: number
+  hallucination_risk: 'low' | 'medium' | 'high'
+  supported_claims: number
+  total_claims: number
+  invalid_citations: number[]
+  warnings: string[]
+  claims: ClaimVerification[]
+}
+
 export interface QueryResponse {
   query: string
   answer: string
@@ -89,6 +111,7 @@ export interface QueryResponse {
   tenant_id: string
   filters_applied: Record<string, unknown>
   citations: RetrievedChunk[]
+  evaluation?: FaithfulnessReport | null
 }
 
 export interface CompareSearchResponse {
@@ -113,6 +136,9 @@ export interface AnalyticsOverview {
   source_breakdown: Record<string, number>
   department_breakdown: Record<string, number>
   confidentiality_breakdown: Record<string, number>
+  total_eval_runs?: number
+  avg_eval_faithfulness?: number
+  avg_eval_pass_rate?: number
 }
 
 export interface AuditLogItem {
@@ -141,6 +167,7 @@ export interface ChatMessageOut {
   content: string
   citations: RetrievedChunk[]
   metadata: Record<string, unknown>
+  evaluation?: FaithfulnessReport | null
   latency_ms: number
   created_at: string
 }
@@ -151,5 +178,80 @@ export interface ChatTurnResponse {
   user_message: ChatMessageOut
   assistant_message: ChatMessageOut
   effective_query: string
+}
+
+export interface EvalTestCase {
+  id: string
+  tenant_id: string
+  question: string
+  expected_answer: string
+  expected_keywords: string[]
+  expected_source_type: string | null
+  expected_document_title: string | null
+  created_by: string
+  created_at: string
+}
+
+export interface EvalCaseResult {
+  case_id: string
+  question: string
+  expected_answer: string
+  generated_answer: string
+  passed: boolean
+  keyword_recall: number
+  context_recall: number
+  expected_answer_similarity: number
+  matched_keywords: string[]
+  missing_keywords: string[]
+  latency_ms: number
+  evaluation: FaithfulnessReport
+  citations: RetrievedChunk[]
+}
+
+export interface EvalRunSummary {
+  id: string
+  tenant_id: string
+  user_email: string
+  name: string
+  search_mode: 'hybrid' | 'dense' | 'bm25' | string
+  hybrid_alpha: number
+  top_k: number
+  total_cases: number
+  passed_cases: number
+  pass_rate: number
+  avg_faithfulness: number
+  avg_citation_coverage: number
+  avg_answer_relevance: number
+  avg_context_recall: number
+  avg_keyword_recall: number
+  avg_latency_ms: number
+  created_at: string
+}
+
+export interface EvalRunDetail extends EvalRunSummary {
+  results: EvalCaseResult[]
+}
+
+export interface EvalModeComparisonRow {
+  search_mode: 'bm25' | 'dense' | 'hybrid'
+  run_id: string
+  total_cases: number
+  passed_cases: number
+  pass_rate: number
+  avg_faithfulness: number
+  avg_citation_coverage: number
+  avg_answer_relevance: number
+  avg_context_recall: number
+  avg_keyword_recall: number
+  avg_latency_ms: number
+}
+
+export interface EvalModeComparisonResponse {
+  tenant_id: string
+  hybrid_alpha: number
+  top_k: number
+  total_cases: number
+  modes: EvalModeComparisonRow[]
+  winner_mode: string
 }
 

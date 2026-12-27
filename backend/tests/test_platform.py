@@ -309,4 +309,143 @@ def test_gemini_provider_integration(monkeypatch):
         get_settings.cache_clear()
 
 
+def test_faithfulness_evaluator_detects_grounded_vs_hallucinated():
+    """Verifies RAGFaithfulnessEvaluator scores grounded claims high and flags fabricated numbers/citations."""
+    from app.services.evaluation import RAGFaithfulnessEvaluator
+    from app.services.hybrid_search import HybridResult
+
+    evaluator = RAGFaithfulnessEvaluator()
+    hit = HybridResult(
+        chunk_id="c_eval_1",
+        document_id="d_eval_1",
+        document_title="Payment Gateway Runbook",
+        filename="runbook.md",
+        source_type="notion",
+        department="Engineering",
+        confidentiality="Internal",
+        chunk_index=0,
+        content=(
+            "If downstream card network error rates exceed 1.5% over a 60-second rolling window, "
+            "the circuit breaker trips error code CB-409 and reroutes traffic to Acquirer-B within 800ms."
+        ),
+        metadata={},
+        bm25_score=4.2,
+        dense_score=0.88,
+        rrf_score=0.96,
+        bm25_rank=1,
+        dense_rank=1,
+    )
+
+    grounded = evaluator.evaluate(
+        query="What triggers CB-409 and how fast does failover happen?",
+        answer=(
+            "- Circuit breaker CB-409 trips when downstream card network error rates exceed 1.5% "
+            "and reroutes traffic to Acquirer-B within 800ms [1]."
+        ),
+        results=[hit],
+    )
+    assert grounded["faithfulness_score"] >= 0.75
+    assert grounded["citation_coverage"] == 1.0
+    assert grounded["hallucination_risk"] == "low"
+    assert grounded["invalid_citations"] == []
+    assert grounded["supported_claims"] == 1
+
+    hallucinated = evaluator.evaluate(
+        query="What triggers CB-409 and how fast does failover happen?",
+        answer=(
+            "- Circuit breaker ZX-999 trips at 95% CPU load and takes 45 minutes to reboot the mainframe [9]."
+        ),
+        results=[hit],
+    )
+    assert hallucinated["faithfulness_score"] < grounded["faithfulness_score"]
+    assert hallucinated["invalid_citations"] == [9]
+    assert hallucinated["hallucination_risk"] in ("medium", "high")
+    assert len(hallucinated["warnings"]) >= 1
+
+
+def test_eval_suite_runs_mode_comparison_and_tenant_isolation(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    bio_auth = _login(client, "dr.marcus.vance@vanguardbio.org")
+
+    acme_headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+    bio_headers = {"Authorization": f"Bearer {bio_auth['access_token']}"}
+
+    # 1. Real-time faithfulness report is returned on /api/query
+    q_resp = client.post(
+        "/api/query",
+        headers=acme_headers,
+        json={"query": "What triggers circuit breaker CB-409?", "search_mode": "hybrid", "top_k": 3},
+    )
+    assert q_resp.status_code == 200
+    eval_rep = q_resp.json()["evaluation"]
+    assert eval_rep is not None
+    assert 0.0 <= eval_rep["faithfulness_score"] <= 1.0
+    assert eval_rep["citation_coverage"] > 0.0
+    assert eval_rep["hallucination_risk"] in ("low", "medium", "high")
+
+    # 2. Pre-seeded Golden QA datasets exist and are strictly isolated per tenant
+    acme_cases = client.get("/api/evaluations/cases", headers=acme_headers).json()
+    bio_cases = client.get("/api/evaluations/cases", headers=bio_headers).json()
+    assert len(acme_cases) >= 4
+    assert len(bio_cases) >= 4
+    assert {c["id"] for c in acme_cases}.isdisjoint({c["id"] for c in bio_cases})
+
+    # Acme cannot delete Vanguard's eval case
+    assert client.delete(f"/api/evaluations/cases/{bio_cases[0]['id']}", headers=acme_headers).status_code == 404
+
+    # 3. Create & delete custom test case
+    created = client.post(
+        "/api/evaluations/cases",
+        headers=acme_headers,
+        json={
+            "question": "Which day of the month are database failover drills executed?",
+            "expected_answer": "Database failover drills are executed on the first Tuesday of every month.",
+            "expected_keywords": ["Tuesday", "month"],
+            "expected_source_type": "notion",
+            "expected_document_title": "Payment Gateway",
+        },
+    )
+    assert created.status_code == 201, created.text
+    created_id = created.json()["id"]
+
+    # 4. Run Automated Eval Suite in hybrid mode
+    run_resp = client.post(
+        "/api/evaluations/runs",
+        headers=acme_headers,
+        json={"search_mode": "hybrid", "hybrid_alpha": 0.6, "top_k": 4},
+    )
+    assert run_resp.status_code == 201, run_resp.text
+    run_data = run_resp.json()
+    assert run_data["total_cases"] == len(acme_cases) + 1
+    assert run_data["avg_faithfulness"] >= 0.6
+    assert run_data["pass_rate"] >= 0.6
+    assert len(run_data["results"]) == run_data["total_cases"]
+
+    # Vanguard cannot inspect or delete Acme's eval run
+    run_id = run_data["id"]
+    assert client.get(f"/api/evaluations/runs/{run_id}", headers=bio_headers).status_code == 404
+    assert client.delete(f"/api/evaluations/runs/{run_id}", headers=bio_headers).status_code == 404
+
+    # 5. Run 3-mode comparison benchmark (BM25 vs Dense vs Hybrid)
+    cmp_resp = client.post(
+        "/api/evaluations/compare-modes",
+        headers=acme_headers,
+        json={"hybrid_alpha": 0.6, "top_k": 4},
+    )
+    assert cmp_resp.status_code == 200, cmp_resp.text
+    cmp_data = cmp_resp.json()
+    assert len(cmp_data["modes"]) == 3
+    assert {m["search_mode"] for m in cmp_data["modes"]} == {"bm25", "dense", "hybrid"}
+    assert cmp_data["winner_mode"] in ("bm25", "dense", "hybrid")
+
+    # 6. Analytics overview reflects completed eval runs
+    overview = client.get("/api/analytics/overview", headers=acme_headers).json()
+    assert overview["total_eval_runs"] >= 4
+    assert overview["avg_eval_faithfulness"] > 0.0
+
+    # Clean up custom case
+    assert client.delete(f"/api/evaluations/cases/{created_id}", headers=acme_headers).status_code == 200
+
+
+
 

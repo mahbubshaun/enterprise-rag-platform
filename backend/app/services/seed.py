@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import uuid
 from datetime import datetime, timezone
 
 from app.core.database import get_db_connection
@@ -148,14 +150,123 @@ DEMO_TENANTS = [
 ]
 
 
+DEMO_EVAL_CASES: dict[str, list[dict]] = {
+    "ten_acme_fintech": [
+        {
+            "question": "What triggers circuit breaker error code CB-409 and how fast does failover occur?",
+            "expected_answer": "Circuit breaker CB-409 trips when downstream card network error rates exceed 1.5% over a 60-second rolling window and automatically reroutes traffic to Acquirer-B within 800ms.",
+            "expected_keywords": ["CB-409", "1.5%", "800ms", "Acquirer-B"],
+            "expected_source_type": "notion",
+            "expected_document_title": "Payment Gateway Architecture",
+        },
+        {
+            "question": "What encryption standard, key rotation schedule, and RTO/RPO does our SOC2 policy require?",
+            "expected_answer": "Data at rest uses AES-256-GCM with KMS keys rotated every 90 days, TLS 1.3 in transit, RTO under 15 minutes, and RPO of 0 seconds.",
+            "expected_keywords": ["AES-256-GCM", "90 days", "15 minutes"],
+            "expected_source_type": "pdf",
+            "expected_document_title": "SOC2 Type II",
+        },
+        {
+            "question": "What is Acme FinTech's total Enterprise ARR and average Net Revenue Retention across top accounts?",
+            "expected_answer": "Total Enterprise ARR across the top 3 accounts is $1,410,000 with an average Net Revenue Retention (NRR) of 127.2%.",
+            "expected_keywords": ["$1,410,000", "127.2%"],
+            "expected_source_type": "db_dump",
+            "expected_document_title": "Enterprise Tier Pricing",
+        },
+        {
+            "question": "What is our payment gateway P99 authorization latency and uptime SLA?",
+            "expected_answer": "Acme's settlement gateway achieves 42ms P99 authorization latency with a 99.995% enterprise uptime SLA across us-east-1 and eu-central-1.",
+            "expected_keywords": ["42ms", "99.995%"],
+            "expected_source_type": "notion",
+            "expected_document_title": "Payment Gateway Architecture",
+        },
+    ],
+    "ten_vanguard_bio": [
+        {
+            "question": "What is the Phase II dosage regimen and EGFR-positive biomarker response rate for Compound VB-774?",
+            "expected_answer": "Cohort A receives 150mg oral VB-774 twice daily, Cohort B receives 225mg once daily, and the EGFR-positive biomarker response rate reached 68.4%.",
+            "expected_keywords": ["VB-774", "150mg", "225mg", "68.4%"],
+            "expected_source_type": "pdf",
+            "expected_document_title": "Compound VB-774",
+        },
+        {
+            "question": "How does Vanguard BioLabs enforce HIPAA de-identification and FDA 21 CFR Part 11 audit trails?",
+            "expected_answer": "Uploads and queries are logged with user identity, UTC timestamp, and SHA-256 checksums for 21 CFR Part 11, and patient identifiers are stripped via Safe Harbor de-identification.",
+            "expected_keywords": ["SHA-256", "Safe Harbor", "21 CFR Part 11"],
+            "expected_source_type": "notion",
+            "expected_document_title": "HIPAA & 21 CFR Part 11",
+        },
+        {
+            "question": "Which compound in assay screening batch 42 has the lowest IC50 and highest selectivity index?",
+            "expected_answer": "Compound VB-902 targeting ALK-L1196M has the lowest IC50 of 0.9 nM and highest selectivity index of 610.",
+            "expected_keywords": ["VB-902", "0.9", "610"],
+            "expected_source_type": "db_dump",
+            "expected_document_title": "Assay Screening",
+        },
+        {
+            "question": "What were the Grade 3 adverse event rates and FDA IND number in the VB-774 safety review?",
+            "expected_answer": "Grade 3 adverse events remained below 4.2%, well within FDA IND-88412 safety thresholds.",
+            "expected_keywords": ["4.2%", "IND-88412"],
+            "expected_source_type": "pdf",
+            "expected_document_title": "Compound VB-774",
+        },
+    ],
+}
+
+
+def _seed_eval_cases_if_missing(now: str) -> None:
+    """Idempotently seeds Golden QA evaluation datasets for demo tenants if none exist yet."""
+    with get_db_connection() as conn:
+        for t in DEMO_TENANTS:
+            tenant_id = t["tenant_id"]
+            tenant_exists = conn.execute(
+                "SELECT 1 FROM tenants WHERE id = ?", (tenant_id,)
+            ).fetchone()
+            if not tenant_exists:
+                continue
+            existing_cnt = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM eval_test_cases WHERE tenant_id = ?",
+                (tenant_id,),
+            ).fetchone()["cnt"]
+            if existing_cnt > 0:
+                continue
+            for tc in DEMO_EVAL_CASES.get(tenant_id, []):
+                conn.execute(
+                    """
+                    INSERT INTO eval_test_cases (
+                        id, tenant_id, question, expected_answer, expected_keywords_json,
+                        expected_source_type, expected_document_title, created_by, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        f"tc_{uuid.uuid4().hex[:12]}",
+                        tenant_id,
+                        tc["question"],
+                        tc["expected_answer"],
+                        json.dumps(tc["expected_keywords"]),
+                        tc.get("expected_source_type"),
+                        tc.get("expected_document_title"),
+                        t["admin_email"],
+                        now,
+                    ),
+                )
+
+
 def seed_demo_data() -> None:
     """Idempotently seeds two isolated enterprise tenants with rich multi-format documents."""
+    now = datetime.now(timezone.utc).isoformat()
     with get_db_connection() as conn:
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM tenants").fetchone()["cnt"]
         if existing > 0:
-            return
+            pass
+        else:
+            existing = 0
 
-    now = datetime.now(timezone.utc).isoformat()
+    if existing > 0:
+        _seed_eval_cases_if_missing(now)
+        return
+
     ingestor = IngestionService()
 
     for t in DEMO_TENANTS:
@@ -207,4 +318,6 @@ def seed_demo_data() -> None:
                 tags=doc["tags"],
                 text_sections=sections,
             )
+
+    _seed_eval_cases_if_missing(now)
 

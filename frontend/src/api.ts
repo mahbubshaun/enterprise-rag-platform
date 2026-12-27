@@ -8,6 +8,10 @@ import type {
   DemoTenantInfo,
   DocumentChunk,
   DocumentSummary,
+  EvalModeComparisonResponse,
+  EvalRunDetail,
+  EvalRunSummary,
+  EvalTestCase,
   MetadataFilter,
   QueryResponse,
   TokenResponse,
@@ -208,6 +212,84 @@ class ApiClient {
 
   deleteChatSession(sessionId: string): Promise<{ status: string; session_id: string }> {
     return this.request(`/api/chat/sessions/${sessionId}`, {
+      method: 'DELETE',
+    })
+  }
+
+  // --- RAG Faithfulness & Eval Suite ---
+
+  listEvalCases(): Promise<EvalTestCase[]> {
+    return this.request('/api/evaluations/cases')
+  }
+
+  createEvalCase(payload: {
+    question: string
+    expected_answer: string
+    expected_keywords: string[]
+    expected_source_type?: 'pdf' | 'notion' | 'db_dump'
+    expected_document_title?: string
+  }): Promise<EvalTestCase> {
+    return this.request('/api/evaluations/cases', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  bulkImportEvalCases(
+    cases: {
+      question: string
+      expected_answer: string
+      expected_keywords: string[]
+      expected_source_type?: 'pdf' | 'notion' | 'db_dump'
+      expected_document_title?: string
+    }[]
+  ): Promise<EvalTestCase[]> {
+    return this.request('/api/evaluations/cases/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ cases }),
+    })
+  }
+
+  deleteEvalCase(caseId: string): Promise<{ status: string; case_id: string }> {
+    return this.request(`/api/evaluations/cases/${caseId}`, {
+      method: 'DELETE',
+    })
+  }
+
+  runEvalSuite(payload: {
+    name?: string
+    search_mode: 'hybrid' | 'dense' | 'bm25'
+    hybrid_alpha: number
+    top_k: number
+    case_ids?: string[]
+  }): Promise<EvalRunDetail> {
+    return this.request('/api/evaluations/runs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  compareEvalModes(payload: {
+    hybrid_alpha: number
+    top_k: number
+    case_ids?: string[]
+  }): Promise<EvalModeComparisonResponse> {
+    return this.request('/api/evaluations/compare-modes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+  }
+
+  listEvalRuns(limit = 20): Promise<EvalRunSummary[]> {
+    return this.request(`/api/evaluations/runs?limit=${limit}`)
+  }
+
+  getEvalRunDetail(runId: string): Promise<EvalRunDetail> {
+    return this.request(`/api/evaluations/runs/${runId}`)
+  }
+
+  deleteEvalRun(runId: string): Promise<{ status: string; run_id: string }> {
+    return this.request(`/api/evaluations/runs/${runId}`, {
       method: 'DELETE',
     })
   }

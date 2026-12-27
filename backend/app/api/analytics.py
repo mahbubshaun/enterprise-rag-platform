@@ -32,6 +32,16 @@ def get_analytics_overview(user: AuthenticatedUser = Depends(get_current_user)) 
             """,
             (user.tenant_id,),
         ).fetchone()
+        eval_stats = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt,
+                   COALESCE(AVG(avg_faithfulness), 0.0) AS avg_faith,
+                   COALESCE(AVG(pass_rate), 0.0) AS avg_pass
+            FROM eval_runs
+            WHERE tenant_id = ?
+            """,
+            (user.tenant_id,),
+        ).fetchone()
 
     source_breakdown: dict[str, int] = {}
     dept_breakdown: dict[str, int] = {}
@@ -58,6 +68,9 @@ def get_analytics_overview(user: AuthenticatedUser = Depends(get_current_user)) 
         source_breakdown=source_breakdown,
         department_breakdown=dept_breakdown,
         confidentiality_breakdown=conf_breakdown,
+        total_eval_runs=eval_stats["cnt"],
+        avg_eval_faithfulness=round(float(eval_stats["avg_faith"]), 4),
+        avg_eval_pass_rate=round(float(eval_stats["avg_pass"]), 4),
     )
 
 

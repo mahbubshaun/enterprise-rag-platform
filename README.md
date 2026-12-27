@@ -13,6 +13,7 @@ A production-ready SaaS platform where organizations securely upload internal **
 | **Hybrid Retrieval** | **BM25Okapi** lexical ranker + **Dense Embeddings** fused via **Weighted Reciprocal Rank Fusion (RRF)** | Combines exact keyword/code recall (e.g. `CB-409`, `VB-774`) with semantic similarity for high-precision retrieval. |
 | **Multi-Source Ingestion** | PDF (`pypdf`), Notion (Markdown/HTML/JSON), and DB Dumps (SQL/CSV/JSON) with recursive overlap chunking | Normalizes heterogeneous enterprise data into metadata-rich vector chunks. |
 | **Compliance & Telemetry** | Immutable per-tenant **Audit Logs**, latency metrics, and live Retrieval Score Inspector | Neutralizes enterprise buyer concerns around SOC2, HIPAA, data privacy, and system stability. |
+| **RAG Faithfulness & Eval Suite** | Real-time claim-level **Faithfulness / Hallucination Risk** scoring + tenant-scoped **Golden QA Regression Benchmarks** (`BM25` vs `Dense` vs `Hybrid RRF`) | Proves answer groundedness, citation coverage, and Context Recall@K quantitatively with zero external API keys required. |
 
 ---
 

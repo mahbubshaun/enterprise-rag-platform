@@ -151,6 +151,46 @@ def init_db() -> None:
             CREATE TRIGGER IF NOT EXISTS trg_chunks_ad AFTER DELETE ON document_chunks BEGIN
                 DELETE FROM document_chunks_fts WHERE chunk_id = old.id;
             END;
+
+            CREATE TABLE IF NOT EXISTS eval_test_cases (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                question TEXT NOT NULL,
+                expected_answer TEXT NOT NULL,
+                expected_keywords_json TEXT NOT NULL DEFAULT '[]',
+                expected_source_type TEXT,
+                expected_document_title TEXT,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_eval_cases_tenant ON eval_test_cases(tenant_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS eval_runs (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                user_email TEXT NOT NULL,
+                name TEXT NOT NULL,
+                search_mode TEXT NOT NULL,
+                hybrid_alpha REAL NOT NULL DEFAULT 0.6,
+                top_k INTEGER NOT NULL DEFAULT 4,
+                total_cases INTEGER NOT NULL DEFAULT 0,
+                passed_cases INTEGER NOT NULL DEFAULT 0,
+                pass_rate REAL NOT NULL DEFAULT 0.0,
+                avg_faithfulness REAL NOT NULL DEFAULT 0.0,
+                avg_citation_coverage REAL NOT NULL DEFAULT 0.0,
+                avg_answer_relevance REAL NOT NULL DEFAULT 0.0,
+                avg_context_recall REAL NOT NULL DEFAULT 0.0,
+                avg_keyword_recall REAL NOT NULL DEFAULT 0.0,
+                avg_latency_ms REAL NOT NULL DEFAULT 0.0,
+                results_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_eval_runs_tenant ON eval_runs(tenant_id, created_at DESC);
             """
         )
 

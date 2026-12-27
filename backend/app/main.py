@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import analytics, auth, chat, documents, query
+from app.api import analytics, auth, chat, documents, evaluations, query
 from app.core.config import get_settings
 from app.core.database import init_db
 from app.services.embeddings import EmbeddingService
@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
     app.include_router(documents.router)
     app.include_router(query.router)
     app.include_router(chat.router)
+    app.include_router(evaluations.router)
     app.include_router(analytics.router)
 
     @app.get("/api/health", tags=["System"])

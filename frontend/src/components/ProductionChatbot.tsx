@@ -23,6 +23,7 @@ import type {
   MetadataFilter,
   UserProfile,
 } from '../types'
+import { FaithfulnessBadge } from './FaithfulnessBadge'
 
 interface ProductionChatbotProps {
   user: UserProfile
@@ -390,6 +391,10 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
                             Hybrid BM25+Dense RRF
                           </span>
                         </div>
+
+                        {msg.evaluation && (
+                          <FaithfulnessBadge report={msg.evaluation} variant="compact" />
+                        )}
 
                         {isExpanded && msg.citations.length > 0 && (
                           <div className="grid sm:grid-cols-2 gap-2.5 pt-1">

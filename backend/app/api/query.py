@@ -11,6 +11,7 @@ from app.core.database import get_db_connection
 from app.core.security import AuthenticatedUser, get_current_user
 from app.models.schemas import (
     CompareSearchResponse,
+    FaithfulnessReport,
     QueryRequest,
     QueryResponse,
     RetrievedChunk,
@@ -66,6 +67,7 @@ def execute_rag_query(
     )
 
     citations = _to_retrieved_chunks(output["results"])
+    eval_report = FaithfulnessReport(**output["evaluation"]) if output.get("evaluation") else None
 
     with get_db_connection() as conn:
         conn.execute(
@@ -87,6 +89,8 @@ def execute_rag_query(
                         "hybrid_alpha": req.hybrid_alpha,
                         "filters": filters_dict,
                         "hits": len(citations),
+                        "faithfulness_score": eval_report.faithfulness_score if eval_report else None,
+                        "hallucination_risk": eval_report.hallucination_risk if eval_report else None,
                     }
                 ),
                 output["latency_ms"],
@@ -107,6 +111,7 @@ def execute_rag_query(
         tenant_id=user.tenant_id,
         filters_applied=filters_dict,
         citations=citations,
+        evaluation=eval_report,
     )
 
 

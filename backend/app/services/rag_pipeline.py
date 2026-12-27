@@ -8,6 +8,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.services.embeddings import tokenize
+from app.services.evaluation import RAGFaithfulnessEvaluator
 from app.services.hybrid_search import HybridResult, HybridSearchEngine
 
 
@@ -38,6 +39,7 @@ class RAGPipeline:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.search_engine = HybridSearchEngine()
+        self.evaluator = RAGFaithfulnessEvaluator()
 
     @property
     def active_llm_name(self) -> str:
@@ -101,6 +103,7 @@ class RAGPipeline:
                     "latency_ms": round(total_ms, 2),
                     "retrieval_latency_ms": 0.0,
                     "generation_latency_ms": round(total_ms, 2),
+                    "evaluation": None,
                 }
 
         effective_query = self._contextualize_query(query, history)
@@ -126,6 +129,12 @@ class RAGPipeline:
             answer = self._generate_answer(query, results, history=history)
         t_gen = (time.perf_counter() - t_gen_start) * 1000.0
 
+        evaluation = self.evaluator.evaluate(
+            query=query,
+            answer=answer,
+            results=results,
+        )
+
         total_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "answer": answer,
@@ -136,6 +145,7 @@ class RAGPipeline:
             "latency_ms": round(total_ms, 2),
             "retrieval_latency_ms": round(t_retrieval, 2),
             "generation_latency_ms": round(t_gen, 2),
+            "evaluation": evaluation,
         }
 
     def _contextualize_query(

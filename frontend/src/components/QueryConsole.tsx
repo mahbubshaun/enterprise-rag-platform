@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import type { MetadataFilter, QueryResponse, UserProfile } from '../types'
+import { FaithfulnessBadge } from './FaithfulnessBadge'
 
 interface QueryConsoleProps {
   user: UserProfile
@@ -249,6 +250,10 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({ user, onQueryComplet
               <div className="mt-5 text-sm text-slate-200 leading-relaxed whitespace-pre-line">
                 {response.answer}
               </div>
+
+              {response.evaluation && (
+                <FaithfulnessBadge report={response.evaluation} variant="detailed" />
+              )}
             </div>
 
             <div className="mt-6 pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
