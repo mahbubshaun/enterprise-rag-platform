@@ -32,7 +32,10 @@ A production-ready SaaS platform where organizations securely upload internal **
         │      ├── Dense Vector Search (Metadata Filtered)                     • Local SQLite (default)
         │      └── Weighted Reciprocal Rank Fusion (RRF)                       • Pinecone (Namespaces)
         │                                                                      • Supabase (pgvector + RLS)
-        └──► Grounded RAG Synthesizer (OpenAI / Offline Extractive) + Immutable Audit Logger
+        ├──► Grounded RAG Synthesizer (Gemini / OpenAI / Offline Extractive)
+        │      └── Real-Time Faithfulness Evaluator (Claim Entailment, Citation Coverage, Hallucination Risk)
+        │
+        └──► Automated Eval Suite (Golden QA Datasets, BM25 vs. Dense vs. Hybrid Benchmarks) + Immutable Audit Logger
 ```
 
 ---
@@ -70,9 +73,17 @@ docker compose up --build
 
 ---
 
+## RAG Faithfulness Scoring & Automated Eval Suite
+
+Every RAG query and chatbot response is automatically audited in real time with zero external API dependencies:
+- **Real-Time Faithfulness Report:** Computes claim-level **Faithfulness**, **Citation Coverage**, **Answer Relevance**, **Context Precision**, and **Hallucination Risk** (`low` / `medium` / `high`), verifying exact numeric values, percentages, currencies, and enterprise codes (`CB-409`, `VB-774`, `AES-256-GCM`) against cited chunks.
+- **Automated Golden QA Eval Suite (`/api/evaluations`):** Manage tenant-isolated Golden QA test cases (seeded for both demo tenants + single/bulk JSON import), run regression evaluations (`POST /api/evaluations/runs`), and benchmark **BM25 vs. Dense vs. Hybrid RRF** side-by-side (`POST /api/evaluations/compare-modes`) in the **Eval & Faithfulness** dashboard tab.
+
+---
+
 ## Running Automated Tests
 
-The test suite verifies JWT enforcement, strict cross-tenant isolation, metadata filtering, hybrid BM25+Dense RRF retrieval, and multi-source ingestion:
+The test suite verifies JWT enforcement, strict cross-tenant isolation, metadata filtering, hybrid BM25+Dense RRF retrieval, multi-source ingestion, real-time faithfulness/hallucination detection, and automated 3-mode eval benchmarks:
 
 ```powershell
 cd backend
