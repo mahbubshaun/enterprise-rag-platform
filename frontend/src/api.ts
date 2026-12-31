@@ -18,7 +18,7 @@ import type {
   UserProfile,
 } from './types'
 
-const API_BASE = import.meta.env.VITE_API_BASE || ''
+const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '')
 
 class ApiClient {
   private accessToken: string | null = localStorage.getItem('aegis_access_token')

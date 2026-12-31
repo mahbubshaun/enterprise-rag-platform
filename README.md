@@ -47,7 +47,7 @@ The platform runs **100% out of the box** using the local SQLite vector store, d
 ### 1. Start the FastAPI Backend
 ```powershell
 cd backend
-.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
+.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8005
 ```
 API docs are available at `http://localhost:8000/docs`.
 
@@ -70,6 +70,10 @@ Copy `.env.example` to `.env` and set:
 cp .env.example .env
 docker compose up --build
 ```
+
+### 5. Cloud Deployment (Render Backend + Vercel Frontend)
+- **Backend (Render):** Deploy directly via the root [`render.yaml`](render.yaml) Blueprint (Python web service with `rootDir: backend`, auto-generated `JWT_SECRET_KEY`, `/api/health` check, and zero external API keys required). Optionally add `GEMINI_API_KEY` in Render's Environment tab to enable live Gemini synthesis.
+- **Frontend (Vercel):** Deploy the `frontend/` directory to Vercel with environment variable `VITE_API_BASE` set to your live Render API URL (e.g. `https://aegisrag-api.onrender.com`).
 
 ---
 

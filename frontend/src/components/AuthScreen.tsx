@@ -5,7 +5,9 @@ import {
   FileText,
   KeyRound,
   Layers,
+  Loader2,
   Lock,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   ArrowRight,
@@ -20,6 +22,9 @@ interface AuthScreenProps {
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [demoTenants, setDemoTenants] = useState<DemoTenantInfo[]>([])
+  const [demoLoading, setDemoLoading] = useState(true)
+  const [demoError, setDemoError] = useState(false)
+  const [retryTrigger, setRetryTrigger] = useState(0)
   const [orgName, setOrgName] = useState('')
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -28,11 +33,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api
-      .getDemoTenants()
-      .then(setDemoTenants)
-      .catch(() => setDemoTenants([]))
-  }, [])
+    let cancelled = false
+    const maxAttempts = 10
+
+    const fetchDemoTenants = async () => {
+      setDemoLoading(true)
+      setDemoError(false)
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const tenants = await api.getDemoTenants()
+          if (!cancelled) {
+            setDemoTenants(tenants)
+            setDemoLoading(false)
+            setDemoError(false)
+          }
+          return
+        } catch {
+          if (cancelled) return
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, 4000))
+          }
+        }
+      }
+      if (!cancelled) {
+        setDemoLoading(false)
+        setDemoError(true)
+      }
+    }
+
+    fetchDemoTenants()
+    return () => {
+      cancelled = true
+    }
+  }, [retryTrigger])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -130,37 +163,70 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Instant Demo Workspaces — Verify Multi-Tenant Isolation
             </span>
-            <span className="text-[11px] text-emerald-400 flex items-center gap-1">
-              <Lock className="w-3 h-3" /> Isolated Namespaces
-            </span>
+            {demoLoading ? (
+              <span className="text-[11px] text-amber-300 flex items-center gap-1.5">
+                <Loader2 className="w-3 h-3 animate-spin" /> Connecting to API...
+              </span>
+            ) : demoError ? (
+              <span className="text-[11px] text-rose-400 flex items-center gap-1">
+                API Unreachable
+              </span>
+            ) : (
+              <span className="text-[11px] text-emerald-400 flex items-center gap-1">
+                <Lock className="w-3 h-3" /> Isolated Namespaces
+              </span>
+            )}
           </div>
-          <div className="grid sm:grid-cols-2 gap-3.5">
-            {demoTenants.map((tenant) => (
+          {demoLoading && demoTenants.length === 0 ? (
+            <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 flex items-center gap-3">
+              <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+              <div>
+                <div className="font-medium text-white">Waking up live demo backend...</div>
+                <p className="text-slate-400 mt-0.5">
+                  Hosted on free-tier infrastructure — first load after idle may take 20–40 seconds. Demo workspaces will appear automatically.
+                </p>
+              </div>
+            </div>
+          ) : demoError && demoTenants.length === 0 ? (
+            <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-3">
+              <span>Demo API is still starting up or unreachable. Click retry to reconnect.</span>
               <button
-                key={tenant.tenant_slug}
                 type="button"
-                disabled={loading}
-                onClick={() => handleDemoLogin(tenant)}
-                className="group text-left p-4 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-indigo-500/50 transition-all cursor-pointer"
+                onClick={() => setRetryTrigger((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white font-medium shrink-0 cursor-pointer"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-indigo-400" />
-                    <span className="font-semibold text-sm text-white">{tenant.tenant_name}</span>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
-                </div>
-                <p className="text-xs text-slate-400 mt-1">{tenant.industry}</p>
-                <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-400">
-                  <span className="flex items-center gap-1">
-                    <FileText className="w-3 h-3 text-emerald-400" />
-                    {tenant.document_count} indexed docs
-                  </span>
-                  <span className="font-mono text-indigo-300">ns_{tenant.tenant_slug.replace(/-/g, '_')}</span>
-                </div>
+                <RefreshCw className="w-3.5 h-3.5" /> Retry
               </button>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-3.5">
+              {demoTenants.map((tenant) => (
+                <button
+                  key={tenant.tenant_slug}
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleDemoLogin(tenant)}
+                  className="group text-left p-4 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-indigo-500/50 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-indigo-400" />
+                      <span className="font-semibold text-sm text-white">{tenant.tenant_name}</span>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1">{tenant.industry}</p>
+                  <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-400">
+                    <span className="flex items-center gap-1">
+                      <FileText className="w-3 h-3 text-emerald-400" />
+                      {tenant.document_count} indexed docs
+                    </span>
+                    <span className="font-mono text-indigo-300">ns_{tenant.tenant_slug.replace(/-/g, '_')}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

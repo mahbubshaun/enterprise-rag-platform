@@ -6,6 +6,7 @@ backend/data/
 frontend/node_modules/
 frontend/dist/
 .env
+.vercel
 *.db
 .DS_Store
 

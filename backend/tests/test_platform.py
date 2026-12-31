@@ -28,6 +28,11 @@ def _login(client: TestClient, email: str, password: str = "DemoPassword123!") -
 
 
 def test_health_and_demo_tenants(client: TestClient):
+    root = client.get("/")
+    assert root.status_code == 200
+    assert root.json()["status"] == "online"
+    assert root.json()["health"] == "/api/health"
+
     h = client.get("/api/health")
     assert h.status_code == 200
     assert h.json()["status"] == "healthy"
@@ -38,6 +43,39 @@ def test_health_and_demo_tenants(client: TestClient):
     assert len(data) == 2
     slugs = {d["tenant_slug"] for d in data}
     assert slugs == {"acme-fintech", "vanguard-biolabs"}
+
+
+def test_cors_origin_regex_allows_vercel_deployments(monkeypatch):
+    from app.core.config import get_settings
+    from app.main import create_app
+
+    monkeypatch.setenv("CORS_ORIGIN_REGEX", r"^https://(aegisrag|enterprise-rag)[a-z0-9-]*\.vercel\.app$")
+    get_settings.cache_clear()
+    try:
+        test_app = create_app()
+        with TestClient(test_app) as c:
+            ok_origin = "https://aegisrag-enterprise.vercel.app"
+            resp = c.options(
+                "/api/health",
+                headers={
+                    "Origin": ok_origin,
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers.get("access-control-allow-origin") == ok_origin
+
+            blocked = c.options(
+                "/api/health",
+                headers={
+                    "Origin": "https://untrusted-site.vercel.app",
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            assert blocked.headers.get("access-control-allow-origin") is None
+    finally:
+        monkeypatch.delenv("CORS_ORIGIN_REGEX", raising=False)
+        get_settings.cache_clear()
 
 
 def test_jwt_auth_required(client: TestClient):

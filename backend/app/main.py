@@ -36,6 +36,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        allow_origin_regex=settings.CORS_ORIGIN_REGEX or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -47,6 +48,16 @@ def create_app() -> FastAPI:
     app.include_router(chat.router)
     app.include_router(evaluations.router)
     app.include_router(analytics.router)
+
+    @app.get("/", tags=["System"])
+    def root() -> dict[str, str]:
+        return {
+            "service": settings.APP_NAME,
+            "version": settings.APP_VERSION,
+            "status": "online",
+            "docs": "/docs",
+            "health": "/api/health",
+        }
 
     @app.get("/api/health", tags=["System"])
     def health_check() -> dict[str, str]:
