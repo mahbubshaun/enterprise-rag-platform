@@ -13,6 +13,10 @@ services:
         value: "3.12.8"
       - key: ENVIRONMENT
         value: production
+      - key: ENABLE_DEMO_MODE
+        value: "true"
+      - key: PII_REDACTION_ENABLED
+        value: "true"
       - key: VECTOR_STORE_PROVIDER
         value: local
       - key: JWT_SECRET_KEY

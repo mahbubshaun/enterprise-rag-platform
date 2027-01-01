@@ -30,6 +30,9 @@ import type {
 
 type NavTab = 'chat' | 'query' | 'documents' | 'benchmark' | 'eval' | 'security'
 
+const BRAND_NAME = import.meta.env.VITE_BRAND_NAME || 'AegisRAG'
+const BRAND_SUBTITLE = import.meta.env.VITE_BRAND_SUBTITLE || 'Enterprise Intelligence'
+
 export const App: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null)
   const [checkingAuth, setCheckingAuth] = useState(true)
@@ -66,7 +69,7 @@ export const App: React.FC = () => {
         setUser(profile)
       })
       .catch(() => {
-        api.setToken(null)
+        api.clearSession()
         setUser(null)
       })
       .finally(() => setCheckingAuth(false))
@@ -84,7 +87,7 @@ export const App: React.FC = () => {
   }
 
   const handleLogout = () => {
-    api.setToken(null)
+    api.clearSession()
     setUser(null)
     setDocuments([])
     setOverview(null)
@@ -122,8 +125,8 @@ export const App: React.FC = () => {
               <Layers className="w-4 h-4 text-white" />
             </div>
             <div>
-              <div className="text-sm font-bold text-white leading-none">AegisRAG</div>
-              <div className="text-[10px] text-slate-400 mt-0.5">Enterprise Intelligence</div>
+              <div className="text-sm font-bold text-white leading-none">{BRAND_NAME}</div>
+              <div className="text-[10px] text-slate-400 mt-0.5">{BRAND_SUBTITLE}</div>
             </div>
           </div>
 
@@ -184,7 +187,13 @@ export const App: React.FC = () => {
           <div className="text-sm font-semibold text-white">
             {navItems.find((n) => n.id === activeTab)?.label}
           </div>
-          <div className="flex items-center gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-xs">
+            {overview?.data_residency && (
+              <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-emerald-300 text-[11px] font-medium">
+                <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                {overview.data_residency.split('(')[0].trim()}
+              </span>
+            )}
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 font-mono text-[11px]">
               <Database className="w-3 h-3 text-indigo-400" />
               {overview?.vector_provider || 'local-sqlite-vector'}

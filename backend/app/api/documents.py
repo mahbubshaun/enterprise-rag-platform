@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
+from app.core.config import get_settings
 from app.core.database import get_db_connection
 from app.core.security import AuthenticatedUser, get_current_user, require_roles
 from app.models.schemas import (
@@ -15,10 +16,12 @@ from app.models.schemas import (
     DocumentChunkOut,
     DocumentSummary,
     NotionImportRequest,
+    UrlImportRequest,
 )
 from app.services.ingestion import (
     IngestionService,
     extract_text_from_pdf,
+    fetch_url_content,
     parse_db_dump,
     parse_notion_content,
 )
@@ -114,9 +117,15 @@ async def upload_file(
     into the authenticated tenant's isolated vector namespace.
     """
     t0 = time.perf_counter()
-    raw_bytes = await file.read()
+    settings = get_settings()
+    raw_bytes = await file.read(settings.max_upload_bytes + 1)
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > settings.max_upload_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"Uploaded file exceeds maximum allowed size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
+        )
 
     filename = file.filename or "untitled.txt"
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt"
@@ -240,6 +249,111 @@ def import_db_dump(
         latency,
     )
     return DocumentSummary(**doc)
+
+
+@router.post("/url", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
+def import_web_url(
+    req: UrlImportRequest,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin", "member")),
+) -> DocumentSummary:
+    """Fetches a public web/documentation page (with SSRF protection) and indexes it into the tenant's vault."""
+    t0 = time.perf_counter()
+    try:
+        derived_title, clean_text = fetch_url_content(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch URL: {exc}") from exc
+
+    doc_title = (req.title or derived_title).strip()
+    safe_slug = "".join(c if c.isalnum() else "_" for c in doc_title.lower())[:40].strip("_") or "webpage"
+    filename = f"web_{safe_slug}.html"
+
+    ingestor = IngestionService()
+    doc = ingestor.ingest_document(
+        tenant_id=user.tenant_id,
+        uploaded_by=user.user_id,
+        title=doc_title,
+        filename=filename,
+        source_type="web_url",
+        department=req.department,
+        confidentiality=req.confidentiality,
+        tags=req.tags,
+        text_sections=[(None, clean_text)],
+        extra_metadata={"source_url": req.url.strip()},
+    )
+    latency = (time.perf_counter() - t0) * 1000.0
+    _record_audit(
+        user,
+        "URL_INGESTED",
+        f"document:{doc['id']}",
+        {"url": req.url.strip(), "title": doc_title, "chunks": doc["chunk_count"]},
+        latency,
+    )
+    return DocumentSummary(**doc)
+
+
+@router.post("/{document_id}/resync", response_model=DocumentSummary)
+def resync_url_document(
+    document_id: str,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin", "member")),
+) -> DocumentSummary:
+    """Re-fetches and re-indexes a `web_url` document in place so tenant knowledge stays fresh."""
+    t0 = time.perf_counter()
+    with get_db_connection() as conn:
+        doc_row = conn.execute(
+            "SELECT * FROM documents WHERE id = ? AND tenant_id = ?",
+            (document_id, user.tenant_id),
+        ).fetchone()
+        if not doc_row:
+            raise HTTPException(status_code=404, detail="Document not found in your organization.")
+        if doc_row["source_type"] != "web_url":
+            raise HTTPException(status_code=400, detail="Only web_url documents support live re-sync.")
+        first_chunk = conn.execute(
+            "SELECT metadata_json FROM document_chunks WHERE document_id = ? AND tenant_id = ? LIMIT 1",
+            (document_id, user.tenant_id),
+        ).fetchone()
+
+    source_url = None
+    if first_chunk:
+        source_url = json.loads(first_chunk["metadata_json"]).get("source_url")
+    if not source_url:
+        raise HTTPException(status_code=400, detail="Document is missing stored source_url metadata.")
+
+    try:
+        _, clean_text = fetch_url_content(source_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to re-fetch URL: {exc}") from exc
+
+    tags = json.loads(doc_row["tags_json"])
+    with get_db_connection() as conn:
+        conn.execute("DELETE FROM documents WHERE id = ? AND tenant_id = ?", (document_id, user.tenant_id))
+    get_vector_store().delete_document(user.tenant_id, document_id)
+
+    ingestor = IngestionService()
+    new_doc = ingestor.ingest_document(
+        tenant_id=user.tenant_id,
+        uploaded_by=user.user_id,
+        title=doc_row["title"],
+        filename=doc_row["filename"],
+        source_type="web_url",
+        department=doc_row["department"],
+        confidentiality=doc_row["confidentiality"],
+        tags=tags,
+        text_sections=[(None, clean_text)],
+        extra_metadata={"source_url": source_url},
+    )
+    latency = (time.perf_counter() - t0) * 1000.0
+    _record_audit(
+        user,
+        "URL_RESYNCED",
+        f"document:{new_doc['id']}",
+        {"source_url": source_url, "previous_doc_id": document_id, "chunks": new_doc["chunk_count"]},
+        latency,
+    )
+    return DocumentSummary(**new_doc)
 
 
 @router.get("/{document_id}/chunks", response_model=list[DocumentChunkOut])

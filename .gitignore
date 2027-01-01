@@ -8,5 +8,6 @@ frontend/dist/
 .env
 .vercel
 *.db
+*.tsbuildinfo
 .DS_Store
 

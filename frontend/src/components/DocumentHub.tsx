@@ -7,6 +7,8 @@ import {
   Eye,
   FileText,
   FileUp,
+  Globe,
+  RefreshCw,
   Search,
   Trash2,
   X,
@@ -21,8 +23,9 @@ interface DocumentHubProps {
 }
 
 export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }) => {
-  const [ingestTab, setIngestTab] = useState<'file' | 'notion' | 'db'>('file')
+  const [ingestTab, setIngestTab] = useState<'file' | 'notion' | 'db' | 'url'>('file')
   const [submitting, setSubmitting] = useState(false)
+  const [resyncingId, setResyncingId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; msg: string } | null>(null)
 
   // File upload state
@@ -41,6 +44,10 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
   const [dbTitle, setDbTitle] = useState('')
   const [dbFormat, setDbFormat] = useState<'sql' | 'csv' | 'json'>('sql')
   const [dbContent, setDbContent] = useState('')
+
+  // Web / Docs URL connector state
+  const [webUrl, setWebUrl] = useState('')
+  const [webTitle, setWebTitle] = useState('')
 
   // Chunk Inspector modal (paginated so large documents with thousands of chunks never freeze the UI)
   const CHUNKS_PER_PAGE = 25
@@ -215,6 +222,54 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
     }
   }
 
+  const handleUrlImport = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!webUrl.trim()) return
+    setSubmitting(true)
+    setFeedback(null)
+    try {
+      const doc = await api.importWebUrl({
+        url: webUrl.trim(),
+        title: webTitle.trim() || undefined,
+        department,
+        confidentiality,
+        tags: tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      })
+      setFeedback({
+        type: 'success',
+        msg: `Fetched & indexed "${doc.title}" (${doc.chunk_count} chunks) with live re-sync enabled.`,
+      })
+      setWebUrl('')
+      setWebTitle('')
+      setTags('')
+      onRefresh()
+    } catch (err) {
+      setFeedback({ type: 'error', msg: err instanceof Error ? err.message : 'URL ingestion failed' })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleResync = async (doc: DocumentSummary) => {
+    setResyncingId(doc.id)
+    setFeedback(null)
+    try {
+      const updated = await api.resyncDocument(doc.id)
+      setFeedback({
+        type: 'success',
+        msg: `Re-synced "${updated.title}" (${updated.chunk_count} fresh chunks indexed).`,
+      })
+      onRefresh()
+    } catch (err) {
+      setFeedback({ type: 'error', msg: err instanceof Error ? err.message : 'Re-sync failed' })
+    } finally {
+      setResyncingId(null)
+    }
+  }
+
   const handleInspect = (doc: DocumentSummary) => {
     setInspectDoc(doc)
     setChunks([])
@@ -298,6 +353,15 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
             >
               <Database className="w-3.5 h-3.5" /> DB Dump
             </button>
+            <button
+              type="button"
+              onClick={() => setIngestTab('url')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+                ingestTab === 'url' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" /> Web / Docs URL
+            </button>
           </div>
         </div>
 
@@ -377,7 +441,7 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-slate-400 mb-1">
-                  Select File (.pdf, .md, .txt, .sql, .csv, .json)
+                  Select File (.pdf, .md, .txt, .sql, .csv, .json — max 15 MB)
                 </label>
                 <input
                   type="file"
@@ -473,6 +537,39 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
             </button>
           </form>
         )}
+
+        {ingestTab === 'url' && (
+          <form onSubmit={handleUrlImport} className="space-y-3">
+            <div className="grid md:grid-cols-2 gap-3">
+              <input
+                type="url"
+                required
+                value={webUrl}
+                onChange={(e) => setWebUrl(e.target.value)}
+                placeholder="https://docs.yourcompany.com/api-guide (public HTTPS docs URL)"
+                className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500"
+              />
+              <input
+                type="text"
+                value={webTitle}
+                onChange={(e) => setWebTitle(e.target.value)}
+                placeholder="Custom Title (optional — auto-extracted from page <title>)"
+                className="px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-500"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400">
+              SSRF-protected connector fetches public documentation/help pages, strips navigation chrome,
+              indexes chunks, and enables 1-click re-sync when source docs change.
+            </p>
+            <button
+              type="submit"
+              disabled={submitting || !webUrl.trim()}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            >
+              {submitting ? 'Fetching & Indexing URL...' : 'Fetch & Sync Web Page'}
+            </button>
+          </form>
+        )}
       </div>
 
       {/* Indexed Documents Table */}
@@ -518,6 +615,8 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
                           <FileText className="w-3 h-3" />
                         ) : doc.source_type === 'notion' ? (
                           <BookOpen className="w-3 h-3" />
+                        ) : doc.source_type === 'web_url' ? (
+                          <Globe className="w-3 h-3" />
                         ) : (
                           <Database className="w-3 h-3" />
                         )}
@@ -541,6 +640,19 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
                     <td className="py-3.5 px-4 font-mono text-slate-300">{doc.chunk_count}</td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="inline-flex items-center gap-2">
+                        {doc.source_type === 'web_url' && (
+                          <button
+                            type="button"
+                            disabled={resyncingId === doc.id}
+                            onClick={() => handleResync(doc)}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600 disabled:opacity-50 text-slate-300 hover:text-white transition-colors cursor-pointer"
+                            title="Re-sync live web source"
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${resyncingId === doc.id ? 'animate-spin' : ''}`}
+                            />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleInspect(doc)}

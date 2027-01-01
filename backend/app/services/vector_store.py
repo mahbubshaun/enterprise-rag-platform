@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -162,7 +163,7 @@ class LocalSQLiteVectorStore(VectorStoreProvider):
             return []
         q_vec = q_vec / q_norm
 
-        candidates: list[tuple[sqlite3.Row, dict[str, Any], list[float]]] = []  # type: ignore[name-defined]
+        candidates: list[tuple[sqlite3.Row, dict[str, Any], list[float]]] = []
         for row in rows:
             meta = json.loads(row["metadata_json"])
             if not matches_metadata_filter(meta, filters):

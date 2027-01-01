@@ -35,6 +35,12 @@ const SUGGESTED_QUERIES: Record<string, string[]> = {
     'What is the minimum ctDNA coverage depth and turnaround time for NGS-PIPE-v4?',
     'Which compound in batch 42 has the lowest IC50 and when does US-11842901-B2 expire?',
   ],
+  'alpenwerk-gmbh': [
+    'Wann wird der Störungscode AW-404 ausgelöst und welches Ersatzteil muss geprüft werden?',
+    'Wo werden Kundendaten gemäß DSGVO-Richtlinie verarbeitet und wie lange beträgt die Aufbewahrungsfrist?',
+    'Wie hoch ist die Jahresgebühr und Reaktionszeit für Wartungsvertrag WV-2026-01?',
+    'Innerhalb welcher Frist wird ein 8D-Report erstellt und wie lange gilt die Gewährleistung?',
+  ],
 }
 
 export const QueryConsole: React.FC<QueryConsoleProps> = ({ user, onQueryComplete }) => {
@@ -150,10 +156,11 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({ user, onQueryComplet
               onChange={(e) => setFilters({ ...filters, source_type: e.target.value || undefined })}
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
             >
-              <option value="">All Sources (PDF + Notion + DB)</option>
+              <option value="">All Sources (PDF + Notion + DB + Web)</option>
               <option value="pdf">PDF Documents</option>
               <option value="notion">Notion Pages</option>
               <option value="db_dump">Database Dumps (SQL/CSV/JSON)</option>
+              <option value="web_url">Web / Docs URLs</option>
             </select>
           </div>
 
@@ -251,6 +258,12 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({ user, onQueryComplet
                   <span>retrieval: {response.retrieval_latency_ms}ms</span>
                 </div>
               </div>
+
+              {response.fallback_warning && (
+                <div className="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+                  <strong>Provider Notice:</strong> {response.fallback_warning}
+                </div>
+              )}
 
               <div className="mt-5 text-sm text-slate-200 leading-relaxed">
                 <MarkdownAnswer content={response.answer} citations={response.citations} />

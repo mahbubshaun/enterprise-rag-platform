@@ -10,6 +10,7 @@ from app.services.embeddings import EmbeddingService, tokenize
 from app.services.hybrid_search import HybridResult
 
 STOP_WORDS = {
+    # English
     "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could",
     "did", "do", "does", "for", "from", "had", "has", "have", "how", "i", "if", "in",
     "into", "is", "it", "its", "may", "me", "might", "more", "most", "my", "no", "not",
@@ -22,12 +23,22 @@ STOP_WORDS = {
     "additionally", "specifically", "both", "each", "every", "either", "neither", "per",
     "onto", "upon", "since", "until", "before", "after", "because", "although", "though",
     "whether", "without", "instead", "rather", "about", "above", "below",
+    # German
+    "aber", "alle", "als", "am", "an", "auch", "auf", "aus", "bei", "beim", "bis", "bzw",
+    "damit", "dann", "das", "dass", "dem", "den", "der", "des", "deren", "dessen", "die",
+    "dies", "diese", "diesem", "diesen", "dieser", "dieses", "doch", "durch", "ein", "eine",
+    "einem", "einen", "einer", "eines", "für", "hat", "haben", "hatte", "hier", "ihr", "ihre",
+    "im", "in", "ist", "jedoch", "kann", "können", "mit", "muss", "müssen", "nach", "nicht",
+    "noch", "nur", "oder", "ohne", "sehr", "sein", "seine", "sich", "sie", "sind", "so",
+    "sowie", "über", "um", "und", "uns", "unser", "unsere", "unter", "vom", "von", "vor",
+    "wann", "war", "waren", "warum", "was", "welche", "welchem", "welchen", "welcher",
+    "welches", "wenn", "wer", "werden", "wie", "wird", "wir", "wo", "zu", "zum", "zur", "zwischen",
 }
 
 CITATION_RE = re.compile(r"\[(\d+)\]")
-# Captures concrete numbers, percentages, dollar figures, and enterprise codes (e.g. CB-409, VB-774, AES-256-GCM, 99.995%, $1,410,000, 150mg)
+# Captures concrete numbers, currencies ($/€), percentages, technical units, and enterprise/DIN codes
 LITERAL_RE = re.compile(
-    r"(?:\$[\d,]+(?:\.\d+)?|\b\d+(?:,\d{3})*(?:\.\d+)?(?:%|ms|s|mg|nm|gb|mb|ghz|kg)?\b|\b[A-Z]{2,6}-\d+[A-Z0-9-]*\b)",
+    r"(?:[$€][\d.,]+|\b\d+(?:[.,]\d+)*(?:%|ms|s|mg|nm|gb|mb|ghz|kg|bar|kw|mm|rpm|std)?\b|\b[A-Z]{2,6}-\d+[A-Z0-9-]*\b)",
     re.IGNORECASE,
 )
 
@@ -45,10 +56,13 @@ def _content_tokens(text: str) -> set[str]:
 
 
 def _light_stem(token: str) -> str:
-    """Lightweight morphological normalizer so natural LLM tense/plural inflections match source chunks."""
+    """Lightweight bilingual (EN + DE) morphological normalizer for natural LLM inflections."""
     if len(token) <= 4 or token.isdigit():
         return token
-    for suffix in ("ation", "ition", "ment", "ness", "ing", "ied", "ies", "ed", "es", "ly", "s"):
+    for suffix in (
+        "ungen", "ation", "ition", "ment", "ness", "heit", "keit", "lich", "isch",
+        "ung", "ing", "ied", "ies", "ern", "en", "er", "ed", "es", "em", "ly", "s", "e",
+    ):
         if token.endswith(suffix) and len(token) - len(suffix) >= 3:
             return token[: -len(suffix)]
     return token
@@ -143,7 +157,7 @@ def _split_answer_claims(answer: str) -> list[str]:
         # Split multi-sentence paragraphs into individual claims without detaching trailing [1] citation markers
         sentences = [
             s.strip()
-            for s in re.split(r"(?<=[.!?])\s+(?!\[\d+\])(?=[A-Z0-9\"*])", clean_ln)
+            for s in re.split(r"(?<=[.!?])\s+(?!\[\d+\])(?=[A-ZÄÖÜ0-9\"*])", clean_ln)
             if s.strip()
         ]
         for sent in sentences:
@@ -179,7 +193,15 @@ class RAGFaithfulnessEvaluator:
         if not results:
             no_match_ack = any(
                 phrase in answer.lower()
-                for phrase in ("no matching documents", "does not contain", "not found", "cannot answer")
+                for phrase in (
+                    "no matching documents",
+                    "does not contain",
+                    "not found",
+                    "cannot answer",
+                    "keine passenden dokumente",
+                    "nicht enthalten",
+                    "nicht gefunden",
+                )
             )
             faith = 1.0 if no_match_ack else 0.0
             overall = round(0.45 * faith, 4)

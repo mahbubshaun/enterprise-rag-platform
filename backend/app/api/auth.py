@@ -9,12 +9,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.core.config import get_settings
 from app.core.database import get_db_connection
+from app.core.rate_limit import rate_limit
 from app.core.security import (
     AuthenticatedUser,
     create_token,
     decode_token,
     get_current_user,
     hash_password,
+    require_roles,
     verify_password,
 )
 from app.models.schemas import (
@@ -22,6 +24,8 @@ from app.models.schemas import (
     LoginRequest,
     RefreshRequest,
     RegisterRequest,
+    TenantUserCreate,
+    TenantUserOut,
     TokenResponse,
     UserProfile,
 )
@@ -82,7 +86,13 @@ def _issue_tokens(user: UserProfile) -> TokenResponse:
 
 @router.get("/demo-tenants", response_model=list[DemoTenantInfo])
 def list_demo_tenants() -> list[DemoTenantInfo]:
-    """Lists pre-seeded enterprise workspaces so evaluators can test multi-tenant isolation in 1 click."""
+    """Lists pre-seeded demo workspaces when ENABLE_DEMO_MODE=true."""
+    if not get_settings().ENABLE_DEMO_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Demo workspaces are disabled in this deployment.",
+        )
+
     with get_db_connection() as conn:
         counts = {
             row["tenant_id"]: row["cnt"]
@@ -98,12 +108,18 @@ def list_demo_tenants() -> list[DemoTenantInfo]:
             password=t["admin_password"],
             role=t["role"],
             document_count=counts.get(t["tenant_id"], len(t["docs"])),
+            language=t.get("language", "en"),
         )
         for t in DEMO_TENANTS
     ]
 
 
-@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit("auth_register", "RATE_LIMIT_AUTH_PER_MIN"))],
+)
 def register_organization(req: RegisterRequest) -> TokenResponse:
     email_norm = req.email.strip().lower()
     now = datetime.now(timezone.utc).isoformat()
@@ -149,7 +165,11 @@ def register_organization(req: RegisterRequest) -> TokenResponse:
     return _issue_tokens(profile)
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(rate_limit("auth_login", "RATE_LIMIT_AUTH_PER_MIN"))],
+)
 def login(req: LoginRequest) -> TokenResponse:
     email_norm = req.email.strip().lower()
     with get_db_connection() as conn:
@@ -228,3 +248,71 @@ def get_me(user: AuthenticatedUser = Depends(get_current_user)) -> UserProfile:
         role=user.role,
     )
 
+
+@router.get("/users", response_model=list[TenantUserOut])
+def list_tenant_users(user: AuthenticatedUser = Depends(get_current_user)) -> list[TenantUserOut]:
+    """Lists team members scoped strictly to the authenticated user's tenant."""
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, tenant_id, email, full_name, role, created_at
+            FROM users
+            WHERE tenant_id = ?
+            ORDER BY created_at ASC
+            """,
+            (user.tenant_id,),
+        ).fetchall()
+    return [
+        TenantUserOut(
+            user_id=r["id"],
+            tenant_id=r["tenant_id"],
+            email=r["email"],
+            full_name=r["full_name"],
+            role=r["role"],
+            created_at=r["created_at"],
+        )
+        for r in rows
+    ]
+
+
+@router.post("/users", response_model=TenantUserOut, status_code=status.HTTP_201_CREATED)
+def create_tenant_user(
+    req: TenantUserCreate,
+    user: AuthenticatedUser = Depends(require_roles("owner", "admin")),
+) -> TenantUserOut:
+    """Provisions an additional RBAC user (admin, member, viewer) inside the caller's tenant."""
+    email_norm = req.email.strip().lower()
+    user_id = f"usr_{uuid.uuid4().hex[:10]}"
+    now = datetime.now(timezone.utc).isoformat()
+
+    with get_db_connection() as conn:
+        existing = conn.execute("SELECT id FROM users WHERE email = ?", (email_norm,)).fetchone()
+        if existing:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A user with this email already exists.",
+            )
+        conn.execute(
+            """
+            INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, user.tenant_id, email_norm, req.full_name.strip(), hash_password(req.password), req.role, now),
+        )
+
+    _log_audit(
+        user.tenant_id,
+        user.user_id,
+        user.email,
+        "RBAC_USER_CREATED",
+        f"user:{user_id}",
+        {"role": req.role},
+    )
+    return TenantUserOut(
+        user_id=user_id,
+        tenant_id=user.tenant_id,
+        email=email_norm,
+        full_name=req.full_name.strip(),
+        role=req.role,
+        created_at=now,
+    )

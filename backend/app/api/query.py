@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 
+from app.core.config import get_settings
 from app.core.database import get_db_connection
+from app.core.logging_config import redact_pii
+from app.core.rate_limit import rate_limit
 from app.core.security import AuthenticatedUser, get_current_user
 from app.models.schemas import (
     CompareSearchResponse,
@@ -46,7 +49,11 @@ def _to_retrieved_chunks(results: list[HybridResult]) -> list[RetrievedChunk]:
     ]
 
 
-@router.post("", response_model=QueryResponse)
+@router.post(
+    "",
+    response_model=QueryResponse,
+    dependencies=[Depends(rate_limit("rag_query", "RATE_LIMIT_QUERY_PER_MIN"))],
+)
 def execute_rag_query(
     req: QueryRequest,
     user: AuthenticatedUser = Depends(get_current_user),
@@ -55,6 +62,7 @@ def execute_rag_query(
     Executes a tenant-isolated Hybrid Search (BM25 + Dense Vector + RRF) with metadata filtering
     and synthesizes a grounded RAG answer with inline citations.
     """
+    settings = get_settings()
     filters_dict = req.filters.model_dump(exclude_none=True) if req.filters else {}
     pipeline = RAGPipeline()
     output = pipeline.run(
@@ -68,6 +76,7 @@ def execute_rag_query(
 
     citations = _to_retrieved_chunks(output["results"])
     eval_report = FaithfulnessReport(**output["evaluation"]) if output.get("evaluation") else None
+    audit_query = redact_pii(req.query[:200]) if settings.PII_REDACTION_ENABLED else req.query[:200]
 
     with get_db_connection() as conn:
         conn.execute(
@@ -84,7 +93,7 @@ def execute_rag_query(
                 f"mode:{req.search_mode}",
                 json.dumps(
                     {
-                        "query": req.query[:200],
+                        "query": audit_query,
                         "search_mode": req.search_mode,
                         "hybrid_alpha": req.hybrid_alpha,
                         "filters": filters_dict,
@@ -112,10 +121,15 @@ def execute_rag_query(
         filters_applied=filters_dict,
         citations=citations,
         evaluation=eval_report,
+        fallback_warning=output.get("fallback_warning"),
     )
 
 
-@router.post("/compare", response_model=CompareSearchResponse)
+@router.post(
+    "/compare",
+    response_model=CompareSearchResponse,
+    dependencies=[Depends(rate_limit("rag_compare", "RATE_LIMIT_QUERY_PER_MIN"))],
+)
 def compare_retrieval_modes(
     req: QueryRequest,
     user: AuthenticatedUser = Depends(get_current_user),
@@ -143,4 +157,3 @@ def compare_retrieval_modes(
         dense_top=_to_retrieved_chunks(dense_hits),
         hybrid_top=_to_retrieved_chunks(hybrid_hits),
     )
-

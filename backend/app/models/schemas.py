@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
 
+from pydantic import BaseModel, Field
 
 # --- Auth & Multi-Tenancy ---
 
@@ -48,15 +48,40 @@ class DemoTenantInfo(BaseModel):
     password: str
     role: str
     document_count: int
+    language: str = "en"
+
+
+class TenantUserCreate(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=100)
+    email: str = Field(..., min_length=5, max_length=150)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: Literal["admin", "member", "viewer"] = "viewer"
+
+
+class TenantUserOut(BaseModel):
+    user_id: str
+    tenant_id: str
+    email: str
+    full_name: str
+    role: str
+    created_at: str
 
 
 # --- Documents & Ingestion ---
 
 class MetadataFilter(BaseModel):
-    source_type: Optional[Literal["pdf", "notion", "db_dump"]] = None
+    source_type: Optional[Literal["pdf", "notion", "db_dump", "web_url"]] = None
     department: Optional[str] = None
     confidentiality: Optional[Literal["Public", "Internal", "Confidential", "Restricted"]] = None
     document_id: Optional[str] = None
+
+
+class UrlImportRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=2000)
+    title: Optional[str] = Field(default=None, max_length=200)
+    department: str = "Engineering"
+    confidentiality: Literal["Public", "Internal", "Confidential", "Restricted"] = "Public"
+    tags: list[str] = Field(default_factory=list)
 
 
 class NotionImportRequest(BaseModel):
@@ -166,6 +191,7 @@ class QueryResponse(BaseModel):
     filters_applied: dict[str, Any]
     citations: list[RetrievedChunk]
     evaluation: Optional[FaithfulnessReport] = None
+    fallback_warning: Optional[str] = None
 
 
 class CompareSearchResponse(BaseModel):
@@ -195,6 +221,9 @@ class AnalyticsOverview(BaseModel):
     total_eval_runs: int = 0
     avg_eval_faithfulness: float = 0.0
     avg_eval_pass_rate: float = 0.0
+    data_residency: str = "Local Offline (Zero External Data Transfer)"
+    pii_redaction_enabled: bool = True
+    audit_retention_days: int = 90
 
 
 class AuditLogItem(BaseModel):
@@ -256,7 +285,7 @@ class EvalTestCaseCreate(BaseModel):
     question: str = Field(..., min_length=4, max_length=1000)
     expected_answer: str = Field(..., min_length=4, max_length=2000)
     expected_keywords: list[str] = Field(default_factory=list)
-    expected_source_type: Optional[Literal["pdf", "notion", "db_dump"]] = None
+    expected_source_type: Optional[Literal["pdf", "notion", "db_dump", "web_url"]] = None
     expected_document_title: Optional[str] = Field(default=None, max_length=200)
 
 

@@ -24,6 +24,16 @@ export interface DemoTenantInfo {
   password: string
   role: string
   document_count: number
+  language?: string
+}
+
+export interface TenantUserOut {
+  user_id: string
+  tenant_id: string
+  email: string
+  full_name: string
+  role: string
+  created_at: string
 }
 
 export interface DocumentSummary {
@@ -31,7 +41,7 @@ export interface DocumentSummary {
   tenant_id: string
   title: string
   filename: string
-  source_type: 'pdf' | 'notion' | 'db_dump' | string
+  source_type: 'pdf' | 'notion' | 'db_dump' | 'web_url' | string
   department: string
   confidentiality: 'Public' | 'Internal' | 'Confidential' | 'Restricted' | string
   tags: string[]
@@ -112,6 +122,7 @@ export interface QueryResponse {
   filters_applied: Record<string, unknown>
   citations: RetrievedChunk[]
   evaluation?: FaithfulnessReport | null
+  fallback_warning?: string | null
 }
 
 export interface CompareSearchResponse {
@@ -139,6 +150,9 @@ export interface AnalyticsOverview {
   total_eval_runs?: number
   avg_eval_faithfulness?: number
   avg_eval_pass_rate?: number
+  data_residency?: string
+  pii_redaction_enabled?: boolean
+  audit_retention_days?: number
 }
 
 export interface AuditLogItem {

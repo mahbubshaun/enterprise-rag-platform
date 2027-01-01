@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   FlaskConical,
   GitCompare,
   History,
@@ -54,7 +55,7 @@ export const EvalSuite: React.FC<EvalSuiteProps> = ({ user, onActivity }) => {
   const [newQuestion, setNewQuestion] = useState('')
   const [newExpectedAnswer, setNewExpectedAnswer] = useState('')
   const [newKeywords, setNewKeywords] = useState('')
-  const [newSourceType, setNewSourceType] = useState<'' | 'pdf' | 'notion' | 'db_dump'>('')
+  const [newSourceType, setNewSourceType] = useState<'' | 'pdf' | 'notion' | 'db_dump' | 'web_url'>('')
   const [newDocTitle, setNewDocTitle] = useState('')
   const [bulkJson, setBulkJson] = useState(
     JSON.stringify(
@@ -454,6 +455,22 @@ export const EvalSuite: React.FC<EvalSuiteProps> = ({ user, onActivity }) => {
                   {new Date(activeRun.created_at).toLocaleString()}
                 </p>
               </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => api.exportEvalRun(activeRun.id, 'csv').catch((err) => setError(err.message))}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-400" /> Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => api.exportEvalRun(activeRun.id, 'markdown').catch((err) => setError(err.message))}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-indigo-400" /> Export Report (.md)
+                </button>
+              </div>
             </div>
 
             <div className="divide-y divide-slate-800/80">
@@ -646,7 +663,7 @@ export const EvalSuite: React.FC<EvalSuiteProps> = ({ user, onActivity }) => {
                   <select
                     value={newSourceType}
                     onChange={(e) =>
-                      setNewSourceType(e.target.value as '' | 'pdf' | 'notion' | 'db_dump')
+                      setNewSourceType(e.target.value as '' | 'pdf' | 'notion' | 'db_dump' | 'web_url')
                     }
                     className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-indigo-500"
                   >
@@ -654,6 +671,7 @@ export const EvalSuite: React.FC<EvalSuiteProps> = ({ user, onActivity }) => {
                     <option value="pdf">PDF</option>
                     <option value="notion">Notion</option>
                     <option value="db_dump">DB Dump</option>
+                    <option value="web_url">Web URL</option>
                   </select>
                 </div>
                 <div>

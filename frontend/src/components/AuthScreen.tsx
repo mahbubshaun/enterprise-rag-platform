@@ -81,7 +81,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               email,
               password,
             })
-      api.setToken(res.access_token)
+      api.setTokens(res.access_token, res.refresh_token)
       onAuthenticated(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed')
@@ -95,7 +95,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     setLoading(true)
     try {
       const res = await api.login(tenant.email, tenant.password)
-      api.setToken(res.access_token)
+      api.setTokens(res.access_token, res.refresh_token)
       onAuthenticated(res)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Demo login failed')
@@ -111,7 +111,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
         <div>
           <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-xs font-medium tracking-wide mb-8">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            SOC2-READY MULTI-TENANT RAG INFRASTRUCTURE
+            DSGVO / EU-READY MULTI-TENANT RAG PLATFORM
           </div>
 
           <div className="flex items-center gap-3 mb-4">
@@ -119,17 +119,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <Layers className="w-6 h-6 text-white" />
             </div>
             <div>
-              <h1 className="text-2xl font-bold tracking-tight text-white">AegisRAG Enterprise</h1>
-              <p className="text-xs text-slate-400">Multi-Tenant Document Intelligence Platform</p>
+              <h1 className="text-2xl font-bold tracking-tight text-white">
+                {import.meta.env.VITE_BRAND_NAME || 'AegisRAG Enterprise'}
+              </h1>
+              <p className="text-xs text-slate-400">
+                {import.meta.env.VITE_BRAND_SUBTITLE || 'Multi-Tenant Document Intelligence Platform'}
+              </p>
             </div>
           </div>
 
           <h2 className="text-3xl lg:text-4xl font-bold tracking-tight text-white mt-6 leading-tight max-w-2xl">
-            Zero-leakage enterprise RAG across PDFs, Notion workspaces, and SQL dumps.
+            Tenant-isolated enterprise RAG across PDFs, Notion, web docs, and SQL dumps.
           </h2>
           <p className="text-slate-400 mt-4 text-base max-w-xl leading-relaxed">
-            Built for high-compliance organizations that demand strict tenant namespace isolation,
-            metadata-filtered vector retrieval, and 99%-accurate Hybrid Search (BM25 + Dense RRF).
+            Built for European &amp; global teams requiring strict tenant isolation, EU/self-hosted LLM
+            deployment (Ollama, vLLM, Mistral EU), bilingual EN/DE Hybrid Search (BM25 + Dense RRF),
+            and verifiable claim-level faithfulness scoring.
           </p>
 
           <div className="grid sm:grid-cols-3 gap-4 mt-10">
@@ -199,29 +204,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               </button>
             </div>
           ) : (
-            <div className="grid sm:grid-cols-2 gap-3.5">
+            <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
               {demoTenants.map((tenant) => (
                 <button
                   key={tenant.tenant_slug}
                   type="button"
                   disabled={loading}
                   onClick={() => handleDemoLogin(tenant)}
-                  className="group text-left p-4 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-indigo-500/50 transition-all cursor-pointer"
+                  className="group text-left p-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-indigo-500/50 transition-all cursor-pointer flex flex-col justify-between"
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-indigo-400" />
-                      <span className="font-semibold text-sm text-white">{tenant.tenant_name}</span>
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Building2 className="w-4 h-4 text-indigo-400 shrink-0" />
+                        <span className="font-semibold text-xs text-white truncate">{tenant.tenant_name}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase ${
+                            tenant.language === 'de'
+                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                              : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {tenant.language || 'en'}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
+                      </div>
                     </div>
-                    <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all" />
+                    <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{tenant.industry}</p>
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">{tenant.industry}</p>
-                  <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-800/80 text-[11px] text-slate-400">
+                  <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-800/80 text-[10px] text-slate-400">
                     <span className="flex items-center gap-1">
                       <FileText className="w-3 h-3 text-emerald-400" />
-                      {tenant.document_count} indexed docs
+                      {tenant.document_count} docs
                     </span>
-                    <span className="font-mono text-indigo-300">ns_{tenant.tenant_slug.replace(/-/g, '_')}</span>
+                    <span className="font-mono text-indigo-300 truncate ml-2">
+                      ns_{tenant.tenant_slug.replace(/-/g, '_')}
+                    </span>
                   </div>
                 </button>
               ))}

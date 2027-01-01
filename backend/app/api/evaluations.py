@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 import uuid
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.api.query import _to_retrieved_chunks
 from app.core.database import get_db_connection
@@ -472,6 +474,103 @@ def get_eval_run_detail(
         parsed_results.append(EvalCaseResult(**item_copy))
 
     return EvalRunDetail(**summary.model_dump(), results=parsed_results)
+
+
+@router.get("/runs/{run_id}/export")
+def export_eval_run(
+    run_id: str,
+    format: Literal["csv", "markdown", "json"] = Query(default="csv"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    """Exports an evaluation run as a client-ready CSV, Markdown executive summary, or JSON report."""
+    detail = get_eval_run_detail(run_id=run_id, user=user)
+
+    if format == "json":
+        return Response(
+            content=detail.model_dump_json(indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="aegisrag_eval_{run_id}.json"'},
+        )
+
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "case_id",
+                "passed",
+                "question",
+                "faithfulness_score",
+                "citation_coverage",
+                "context_recall",
+                "keyword_recall",
+                "hallucination_risk",
+                "latency_ms",
+                "matched_keywords",
+                "missing_keywords",
+            ]
+        )
+        for r in detail.results:
+            writer.writerow(
+                [
+                    r.case_id,
+                    "PASS" if r.passed else "FAIL",
+                    r.question,
+                    f"{r.evaluation.faithfulness_score:.4f}",
+                    f"{r.evaluation.citation_coverage:.4f}",
+                    f"{r.context_recall:.4f}",
+                    f"{r.keyword_recall:.4f}",
+                    r.evaluation.hallucination_risk,
+                    f"{r.latency_ms:.2f}",
+                    "; ".join(r.matched_keywords),
+                    "; ".join(r.missing_keywords),
+                ]
+            )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="aegisrag_eval_{run_id}.csv"'},
+        )
+
+    # Markdown executive benchmark report
+    lines = [
+        f"# RAG Evaluation Benchmark Report — {detail.name}",
+        "",
+        f"- **Tenant:** `{user.tenant_name}` (`{detail.tenant_id}`)",
+        f"- **Run ID:** `{detail.id}`",
+        f"- **Retrieval Mode:** `{detail.search_mode.upper()}` (α={detail.hybrid_alpha:.2f}, Top-K={detail.top_k})",
+        f"- **Executed At:** {detail.created_at}",
+        "",
+        "## Executive Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Pass Rate | **{detail.pass_rate * 100:.1f}%** ({detail.passed_cases}/{detail.total_cases}) |",
+        f"| Avg Faithfulness | **{detail.avg_faithfulness * 100:.1f}%** |",
+        f"| Citation Coverage | **{detail.avg_citation_coverage * 100:.1f}%** |",
+        f"| Context Recall@K | **{detail.avg_context_recall * 100:.1f}%** |",
+        f"| Keyword Recall | **{detail.avg_keyword_recall * 100:.1f}%** |",
+        f"| Avg Latency | **{detail.avg_latency_ms:.1f} ms** |",
+        "",
+        "## Per-Case Results",
+        "",
+        "| Status | Question | Faithfulness | Context Recall | Keyword Recall | Risk | Latency |",
+        "|---|---|---:|---:|---:|---|---:|",
+    ]
+    for r in detail.results:
+        status_label = "PASS" if r.passed else "FAIL"
+        q_clean = r.question.replace("|", "\\|")
+        lines.append(
+            f"| {status_label} | {q_clean} | {r.evaluation.faithfulness_score * 100:.0f}% | "
+            f"{r.context_recall * 100:.0f}% | {r.keyword_recall * 100:.0f}% | "
+            f"{r.evaluation.hallucination_risk.upper()} | {r.latency_ms:.1f}ms |"
+        )
+
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="aegisrag_eval_{run_id}.md"'},
+    )
 
 
 @router.delete("/runs/{run_id}")

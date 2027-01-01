@@ -10,7 +10,6 @@ from app.services.ingestion import IngestionService, parse_db_dump, parse_notion
 from app.services.seed_corpus import DEMO_TENANTS
 from app.services.vector_store import get_vector_store
 
-
 DEMO_EVAL_CASES: dict[str, list[dict]] = {
     "ten_acme_fintech": [
         {
@@ -156,6 +155,36 @@ DEMO_EVAL_CASES: dict[str, list[dict]] = {
             "expected_document_title": "Pre-IND",
         },
     ],
+    "ten_alpenwerk_gmbh": [
+        {
+            "question": "Wann wird der Störungscode AW-404 ausgelöst und welches Ersatzteil muss geprüft werden?",
+            "expected_answer": "Störungscode AW-404 wird ausgelöst, wenn der Kühlmitteldruck länger als 8 Sekunden unter 4,2 bar fällt; die Spindel schaltet binnen 12 Sekunden ab und der Feinstfilter ET-8821 sowie Ventil V-19 müssen geprüft werden.",
+            "expected_keywords": ["AW-404", "4,2 bar", "12 Sekunden", "ET-8821"],
+            "expected_source_type": "notion",
+            "expected_document_title": "Wartungshandbuch",
+        },
+        {
+            "question": "Wo werden Kundendaten gemäß DSGVO-Richtlinie verarbeitet und wie lange beträgt die Aufbewahrungsfrist für Audit-Logs?",
+            "expected_answer": "Alle Daten werden ausschließlich in Frankfurt am Main (eu-central-1) verarbeitet; Audit-Logs werden 90 Tage aufbewahrt und Datenschutzvorfälle binnen 72 Stunden an das BayLDA gemeldet.",
+            "expected_keywords": ["Frankfurt", "eu-central-1", "90 Tage", "72 Stunden"],
+            "expected_source_type": "pdf",
+            "expected_document_title": "DSGVO",
+        },
+        {
+            "question": "Wie hoch ist die Jahresgebühr und Reaktionszeit für den Wartungsvertrag WV-2026-01 von Bavaria Präzisionstechnik AG?",
+            "expected_answer": "Vertrag WV-2026-01 (Platin 24/7) hat eine Jahresgebühr von 48500 EUR, eine Reaktionszeit von 2 Stunden und eine Kündigungsfrist von 3 Monaten.",
+            "expected_keywords": ["WV-2026-01", "48500", "ET-8821"],
+            "expected_source_type": "db_dump",
+            "expected_document_title": "Wartungsverträge",
+        },
+        {
+            "question": "Innerhalb welcher Frist wird ein 8D-Report erstellt und wie lange gilt die Gewährleistung für Neumaschinen?",
+            "expected_answer": "Ein vollständiger 8D-Report wird innerhalb von 48 Stunden erstellt; die Gewährleistung für Neumaschinen beträgt 24 Monate oder 4.000 Betriebsstunden.",
+            "expected_keywords": ["8D-Report", "48 Stunden", "24 Monate"],
+            "expected_source_type": "pdf",
+            "expected_document_title": "ISO 9001",
+        },
+    ],
 }
 
 
@@ -261,6 +290,29 @@ def seed_demo_data() -> None:
                         t["admin_name"],
                         hash_password(t["admin_password"]),
                         t["role"],
+                        now,
+                    ),
+                )
+            # Also seed a read-only viewer user per tenant so RBAC enforcement is testable out of the box
+            viewer_id = f"usr_{t['slug'].replace('-', '_')}_viewer"
+            viewer_email = t.get("viewer_email") or f"viewer@{t['admin_email'].split('@')[-1]}"
+            viewer_name = t.get("viewer_name") or f"Compliance Viewer ({t['name']})"
+            viewer_exists = conn.execute(
+                "SELECT 1 FROM users WHERE id = ?", (viewer_id,)
+            ).fetchone()
+            if not viewer_exists:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, tenant_id, email, full_name, password_hash, role, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        viewer_id,
+                        t["tenant_id"],
+                        viewer_email,
+                        viewer_name,
+                        hash_password(t["admin_password"]),
+                        "viewer",
                         now,
                     ),
                 )

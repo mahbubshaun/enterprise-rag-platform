@@ -76,6 +76,24 @@ const STARTER_PROMPTS: Record<string, { label: string; prompt: string }[]> = {
       prompt: 'Which compound has the lowest IC50 in batch 42 and when does patent US-11842901-B2 expire?',
     },
   ],
+  'alpenwerk-gmbh': [
+    {
+      label: 'Störungscode AW-404',
+      prompt: 'Wann wird der Störungscode AW-404 ausgelöst und welches Ersatzteil muss geprüft werden?',
+    },
+    {
+      label: 'DSGVO & Frankfurt',
+      prompt: 'Wo werden Kundendaten gemäß DSGVO-Richtlinie verarbeitet und wie lange beträgt die Aufbewahrungsfrist für Audit-Logs?',
+    },
+    {
+      label: 'Wartungsvertrag WV-2026-01',
+      prompt: 'Wie hoch ist die Jahresgebühr und Reaktionszeit für den Wartungsvertrag WV-2026-01 von Bavaria Präzisionstechnik AG?',
+    },
+    {
+      label: 'ISO 9001 & 8D-Report',
+      prompt: 'Innerhalb welcher Frist wird ein 8D-Report erstellt und wie lange gilt die Gewährleistung für Neumaschinen?',
+    },
+  ],
 }
 
 export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onActivity }) => {
@@ -169,9 +187,11 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
         setActiveSessionId(sid)
       }
 
-      // Optimistically render user bubble
+      // Optimistically render user bubble + streaming assistant placeholder
+      const tempUserId = `temp_user_${Date.now()}`
+      const tempAsstId = `temp_asst_${Date.now()}`
       const tempUserMsg: ChatMessageOut = {
-        id: `temp_${Date.now()}`,
+        id: tempUserId,
         session_id: sid,
         role: 'user',
         content: text,
@@ -180,22 +200,57 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
         latency_ms: 0,
         created_at: new Date().toISOString(),
       }
-      setMessages((prev) => [...prev, tempUserMsg])
+      const tempAsstMsg: ChatMessageOut = {
+        id: tempAsstId,
+        session_id: sid,
+        role: 'assistant',
+        content: '',
+        citations: [],
+        metadata: { streaming: true },
+        latency_ms: 0,
+        created_at: new Date().toISOString(),
+      }
+      setMessages((prev) => [...prev, tempUserMsg, tempAsstMsg])
 
       const filters: MetadataFilter | undefined = sourceFilter
         ? { source_type: sourceFilter }
         : undefined
 
-      const turn = await api.sendChatMessage(sid, {
+      const payload = {
         message: text,
-        search_mode: 'hybrid',
+        search_mode: 'hybrid' as const,
         hybrid_alpha: 0.6,
         top_k: 4,
         filters,
-      })
+      }
+
+      let turn
+      try {
+        turn = await api.streamChatMessage(sid, payload, {
+          onMeta: (meta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId
+                  ? { ...m, citations: meta.citations, metadata: { ...m.metadata, llm_model: meta.llm_model } }
+                  : m
+              )
+            )
+          },
+          onToken: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId ? { ...m, content: m.content + delta } : m
+              )
+            )
+          },
+        })
+      } catch {
+        // Fallback cleanly to non-streaming endpoint if proxy buffers SSE
+        turn = await api.sendChatMessage(sid, payload)
+      }
 
       setMessages((prev) => [
-        ...prev.filter((m) => m.id !== tempUserMsg.id),
+        ...prev.filter((m) => m.id !== tempUserId && m.id !== tempAsstId),
         turn.user_message,
         turn.assistant_message,
       ])
@@ -214,6 +269,7 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
       )
       onActivity()
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => !m.id.startsWith('temp_asst_')))
       setError(err instanceof Error ? err.message : 'Failed to send message')
     } finally {
       setSending(false)
@@ -329,6 +385,7 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
               <option value="pdf">PDF Only</option>
               <option value="notion">Notion Only</option>
               <option value="db_dump">DB Dumps Only</option>
+              <option value="web_url">Web Docs Only</option>
             </select>
           </div>
         </div>
@@ -389,12 +446,16 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
                     >
                       {isUser ? (
                         msg.content
-                      ) : (
+                      ) : msg.content ? (
                         <MarkdownAnswer
                           content={msg.content}
                           citations={msg.citations}
                           onCitationClick={(cid) => handleCitationPillClick(msg.id, cid)}
                         />
+                      ) : (
+                        <span className="text-xs text-slate-400 animate-pulse">
+                          Retrieving &amp; streaming grounded response...
+                        </span>
                       )}
                     </div>
 

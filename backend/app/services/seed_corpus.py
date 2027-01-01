@@ -1271,4 +1271,109 @@ DEMO_TENANTS = [
             },
         ],
     },
+    {
+        "tenant_id": "ten_alpenwerk_gmbh",
+        "name": "AlpenWerk Maschinenbau GmbH",
+        "slug": "alpenwerk-gmbh",
+        "industry": "CNC-Präzisionsmaschinen & Industrie-Service (DACH)",
+        "language": "de",
+        "namespace": "ns_alpenwerk_gmbh",
+        "admin_email": "lukas.weber@alpenwerk-gmbh.de",
+        "admin_name": "Lukas Weber (Leiter IT & Service)",
+        "admin_password": "DemoPassword123!",
+        "viewer_email": "pruefer.gast@alpenwerk-gmbh.de",
+        "viewer_name": "Anna Berger (Externer Audit-Prüfer)",
+        "role": "owner",
+        "docs": [
+            {
+                "title": "DSGVO-Datenschutzrichtlinie & Auftragsverarbeitung (AVV) 2026",
+                "filename": "DSGVO_Datenschutzrichtlinie_AVV_2026.pdf",
+                "source_type": "pdf",
+                "department": "Security & Compliance",
+                "confidentiality": "Confidential",
+                "tags": ["dsgvo", "avv", "datenschutz", "eu-central-1", "iso27001"],
+                "pages": [
+                    (
+                        "Abschnitt 1: Datenresidenz und EU-Verarbeitung. Sämtliche Kundendokumente, Wartungsprotokolle "
+                        "und personenbezogene Daten der AlpenWerk Maschinenbau GmbH werden ausschließlich in "
+                        "ISO-27001-zertifizierten Rechenzentren in Frankfurt am Main (eu-central-1) verarbeitet. "
+                        "Eine Übermittlung in Drittländer außerhalb der EU/des EWR ist ohne gesonderte "
+                        "Standardvertragsklauseln (SCC) und Freigabe des Datenschutzbeauftragten untersagt.\n\n"
+                        "Abschnitt 2: Verschlüsselung und Zugriffskontrolle. Ruhende Daten werden mittels AES-256-GCM "
+                        "verschlüsselt, die Übertragung erfolgt ausschließlich über TLS 1.3. Für alle KI-gestützten "
+                        "Assistenzsysteme gilt strikte Mandantentrennung (Tenant-Isolation) sowie rollenbasierte "
+                        "Zugriffssteuerung (RBAC) nach dem Minimalprinzip (Owner, Admin, Member, Viewer)."
+                    ),
+                    (
+                        "Abschnitt 3: Löschfristen, Betroffenenrechte und Audit-Protokolle. Gemäß Art. 17 DSGVO werden "
+                        "personenbezogene Anfrageinhalte in Audit-Logs automatisch pseudonymisiert (E-Mails, IBANs und "
+                        "Telefonnummern werden vor der Speicherung maskiert). Die reguläre Aufbewahrungsfrist für "
+                        "Zugriffsprotokolle beträgt 90 Tage; Datenexporte nach Art. 20 DSGVO werden innerhalb von "
+                        "72 Stunden als strukturiertes JSON-Paket bereitgestellt. Datenschutzvorfälle müssen der "
+                        "zuständigen Aufsichtsbehörde (BayLDA) gemäß Art. 33 DSGVO binnen 72 Stunden gemeldet werden."
+                    ),
+                ],
+            },
+            {
+                "title": "Notion: Wartungshandbuch CNC-Fräszentrum AW-500X & Störungscode AW-404",
+                "filename": "notion_wartungshandbuch_aw500x.md",
+                "source_type": "notion",
+                "department": "Engineering",
+                "confidentiality": "Internal",
+                "tags": ["aw-500x", "aw-404", "cnc", "wartung", "störung"],
+                "content": (
+                    "# Wartungshandbuch CNC-Fräszentrum AW-500X\n\n"
+                    "## Störungscode AW-404 — Kühlmitteldruck-Abfall\n"
+                    "Sinkt der Hochdruck-Kühlmitteldruck an der Hauptspindel länger als 8 Sekunden unter 4,2 bar, "
+                    "löst die Steuerung den Störungscode AW-404 aus und fährt die Spindel innerhalb von 12 Sekunden "
+                    "kontrolliert in die Notabschaltung (Eilgang-Stopp). Vor dem Wiederanlauf muss der Feinstfilter "
+                    "ET-8821 geprüft und das Druckregelventil V-19 entlüftet werden.\n\n"
+                    "## Planmäßige Wartungsintervalle\n"
+                    "Die präventive Hauptwartung der AW-500X ist alle 2.500 Betriebsstunden oder spätestens nach "
+                    "12 Monaten durchzuführen. Die maximale Spindeldrehzahl beträgt 18.000 rpm bei einer "
+                    "Positioniergenauigkeit von ±0,005 mm.\n\n"
+                    "## 24/7 Bereitschaftsdienst München\n"
+                    "Kunden mit Platin-Wartungsvertrag erreichen den technischen Bereitschaftsdienst unter der "
+                    "Service-Kennung MUC-OPS-24 mit garantierter Fernwartungs-Reaktionszeit von 2 Stunden und "
+                    "Vor-Ort-Einsatz in DACH innerhalb von 8 Stunden."
+                ),
+            },
+            {
+                "title": "CSV Export: DACH Wartungsverträge & Ersatzteil-SLAs 2026",
+                "filename": "wartungsvertraege_ersatzteile_2026.csv",
+                "source_type": "db_dump",
+                "department": "Finance",
+                "confidentiality": "Restricted",
+                "tags": ["wartungsvertrag", "sla", "ersatzteile", "csv", "dach"],
+                "content": (
+                    "vertrag_id,kunde,region,tarif,reaktionszeit_std,jahresgebuehr_eur,kuendigungsfrist_monate,haupt_ersatzteil\n"
+                    "WV-2026-01,Bavaria Präzisionstechnik AG,Bayern,Platin 24/7,2,48500,3,ET-8821 Hochdruck-Feinstfilter\n"
+                    "WV-2026-02,Schwaben Antriebssysteme GmbH,Baden-Württemberg,Gold Business,4,31200,3,ET-9040 Spindellager-Satz\n"
+                    "WV-2026-03,Helvetia Feinmechanik AG,Zürich (CH),Platin 24/7,2,54000,6,ET-8821 Hochdruck-Feinstfilter\n"
+                    "WV-2026-04,Donau Werkzeugbau GmbH,Wien (AT),Silber Standard,8,18900,3,ET-7712 Druckregelventil V-19\n"
+                    "WV-2026-05,RheinMetallurgik KG,NRW,Gold Business,4,36800,3,ET-9040 Spindellager-Satz\n"
+                ),
+            },
+            {
+                "title": "ISO 9001 Qualitätssicherung & 8D-Reklamationsprozess",
+                "filename": "ISO_9001_Qualitaetssicherung_Reklamationsprozess.pdf",
+                "source_type": "pdf",
+                "department": "Operations",
+                "confidentiality": "Internal",
+                "tags": ["iso9001", "qualität", "8d-report", "gewährleistung"],
+                "pages": [
+                    (
+                        "Abschnitt 1: Fertigungstoleranzen und Endabnahme. Jedes ausgelieferte Bearbeitungszentrum "
+                        "durchläuft eine 16-stündige Laser-Interferometrie-Abnahme gemäß DIN ISO 230-2. "
+                        "Zulässige Rundlaufabweichung an der Spindelnase ist maximal 0,003 mm; die Wiederholgenauigkeit "
+                        "muss innerhalb von ±0,005 mm liegen.\n\n"
+                        "Abschnitt 2: Reklamationen, 8D-Report und Gewährleistung. Bei kritischen Qualitätsabweichungen "
+                        "erstellt die Qualitätssicherung binnen 24 Stunden Sofortmaßnahmen (D3) und liefert einen "
+                        "vollständigen 8D-Report innerhalb von 48 Stunden. Die reguläre Gewährleistungsfrist für "
+                        "Neumaschinen beträgt 24 Monate oder 4.000 Betriebsstunden, je nachdem, was zuerst eintritt."
+                    ),
+                ],
+            },
+        ],
+    },
 ]

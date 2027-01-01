@@ -86,10 +86,18 @@ class HybridSearchEngine:
 
     LARGE_CORPUS_THRESHOLD = 1500
     STOP_WORDS = {
+        # English
         "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for",
         "from", "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or",
         "our", "that", "the", "their", "this", "to", "us", "we", "what", "when",
         "where", "which", "who", "why", "with", "you", "your",
+        # German
+        "aber", "als", "am", "an", "auch", "auf", "aus", "bei", "bis", "das", "dem",
+        "den", "der", "des", "die", "durch", "ein", "eine", "einem", "einen", "einer",
+        "eines", "für", "hat", "haben", "ihr", "im", "ist", "mit", "nach", "nicht",
+        "nur", "oder", "sich", "sie", "sind", "über", "und", "uns", "unter", "von",
+        "wann", "war", "waren", "warum", "was", "welche", "welcher", "welches", "wer",
+        "wie", "wir", "wird", "werden", "wo", "zu", "zum", "zur",
     }
 
     def __init__(self) -> None:

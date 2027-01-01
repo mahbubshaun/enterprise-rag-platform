@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -35,14 +36,19 @@ def test_health_and_demo_tenants(client: TestClient):
 
     h = client.get("/api/health")
     assert h.status_code == 200
-    assert h.json()["status"] == "healthy"
+    h_json = h.json()
+    assert h_json["status"] == "healthy"
+    assert "data_residency" in h_json
+    assert h.headers.get("x-request-id")
+    assert h.headers.get("x-content-type-options") == "nosniff"
+    assert h.headers.get("x-frame-options") == "DENY"
 
     demos = client.get("/api/auth/demo-tenants")
     assert demos.status_code == 200
     data = demos.json()
-    assert len(data) == 2
+    assert len(data) == 3
     slugs = {d["tenant_slug"] for d in data}
-    assert slugs == {"acme-fintech", "vanguard-biolabs"}
+    assert slugs == {"acme-fintech", "vanguard-biolabs", "alpenwerk-gmbh"}
 
 
 def test_cors_origin_regex_allows_vercel_deployments(monkeypatch):
@@ -285,6 +291,7 @@ def test_production_chatbot_multiturn_and_isolation(client: TestClient):
 def test_gemini_provider_integration(monkeypatch):
     """Verifies Gemini is prioritized for both chat synthesis and embeddings when GEMINI_API_KEY is set."""
     from unittest.mock import MagicMock
+
     from app.core.config import get_settings
     from app.services.embeddings import EmbeddingService
     from app.services.hybrid_search import HybridResult
@@ -621,6 +628,313 @@ def test_faithfulness_evaluator_scores_paraphrased_llm_high_and_catches_subtle_n
     assert bad_rep["hallucination_risk"] != "low"
     assert len(bad_rep["warnings"]) >= 1
     assert any(c["unverified_literals"] for c in bad_rep["claims"])
+
+
+def test_german_unicode_tokenization_retrieval_and_eval(client: TestClient):
+    """Verifies German umlauts/Eszett survive tokenization and AlpenWerk GmbH German queries & evals pass."""
+    from app.services.embeddings import tokenize
+
+    tokens = tokenize("Datenschutzmaßnahmen Verträge Störungscode AW-404 Kühlmitteldruck €48.500")
+    assert "datenschutzmaßnahmen" in tokens
+    assert "verträge" in tokens
+    assert "störungscode" in tokens
+    assert "kühlmitteldruck" in tokens
+
+    de_auth = _login(client, "lukas.weber@alpenwerk-gmbh.de")
+    de_headers = {"Authorization": f"Bearer {de_auth['access_token']}"}
+
+    q = client.post(
+        "/api/query",
+        headers=de_headers,
+        json={
+            "query": "Wann wird der Störungscode AW-404 ausgelöst und welches Ersatzteil muss geprüft werden?",
+            "search_mode": "hybrid",
+            "top_k": 3,
+        },
+    )
+    assert q.status_code == 200, q.text
+    body = q.json()
+    assert "AW-404" in body["answer"]
+    assert "ET-8821" in body["answer"]
+    assert body["evaluation"]["faithfulness_score"] >= 0.70
+
+    # Run German Golden QA eval suite
+    run = client.post(
+        "/api/evaluations/runs",
+        headers=de_headers,
+        json={"search_mode": "hybrid", "hybrid_alpha": 0.6, "top_k": 4},
+    )
+    assert run.status_code == 201, run.text
+    run_data = run.json()
+    assert run_data["total_cases"] >= 4
+    assert run_data["pass_rate"] >= 0.75
+
+
+def test_rbac_enforcement_and_tenant_user_management(client: TestClient):
+    """Verifies read-only viewer receives 403 on mutations while owners can provision RBAC users."""
+    viewer_auth = _login(client, "pruefer.gast@alpenwerk-gmbh.de")
+    viewer_headers = {"Authorization": f"Bearer {viewer_auth['access_token']}"}
+
+    docs = client.get("/api/documents", headers=viewer_headers)
+    assert docs.status_code == 200
+    doc_id = docs.json()[0]["id"]
+
+    # Viewer is blocked from mutating documents, eval cases, or exporting GDPR bundles
+    assert (
+        client.post(
+            "/api/documents/notion",
+            headers=viewer_headers,
+            json={"title": "Unauthorized", "content": "Should be rejected by RBAC middleware."},
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/api/documents/{doc_id}", headers=viewer_headers).status_code == 403
+    assert (
+        client.post(
+            "/api/evaluations/cases",
+            headers=viewer_headers,
+            json={"question": "Blocked?", "expected_answer": "Blocked by viewer RBAC."},
+        ).status_code
+        == 403
+    )
+    assert client.get("/api/analytics/gdpr-export", headers=viewer_headers).status_code == 403
+
+    # Owner can provision a new member and export GDPR bundle
+    owner_auth = _login(client, "lukas.weber@alpenwerk-gmbh.de")
+    owner_headers = {"Authorization": f"Bearer {owner_auth['access_token']}"}
+
+    created_user = client.post(
+        "/api/auth/users",
+        headers=owner_headers,
+        json={
+            "full_name": "Stefan Huber",
+            "email": "stefan.huber@alpenwerk-gmbh.de",
+            "password": "StrongMemberPassword9!",
+            "role": "member",
+        },
+    )
+    assert created_user.status_code == 201, created_user.text
+    assert created_user.json()["role"] == "member"
+
+    gdpr = client.get("/api/analytics/gdpr-export", headers=owner_headers)
+    assert gdpr.status_code == 200
+    gdpr_json = gdpr.json()
+    assert gdpr_json["schema_version"] == "gdpr-export-v1"
+    assert gdpr_json["tenant"]["id"] == "ten_alpenwerk_gmbh"
+    assert all("password_hash" not in u for u in gdpr_json["users"])
+
+
+def test_security_controls_prod_secret_demo_gate_upload_limit_rate_limit_and_pii(client: TestClient, monkeypatch):
+    from app.core.config import INSECURE_DEFAULT_JWT_SECRET, Settings, get_settings
+    from app.core.logging_config import redact_pii
+    from app.core.rate_limit import reset_rate_limits
+
+    # 1. Production refuses insecure default JWT secret
+    bad_prod = Settings(ENVIRONMENT="production", JWT_SECRET_KEY=INSECURE_DEFAULT_JWT_SECRET)
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+        bad_prod.validate_production_security()
+
+    # 2. PII redaction masks emails and German IBANs
+    redacted = redact_pii("Bitte Rechnung an max.mustermann@firma.de und IBAN DE89370400440532013000 senden.")
+    assert "max.mustermann@firma.de" not in redacted
+    assert "DE89370400440532013000" not in redacted
+    assert "[REDACTED_EMAIL]" in redacted
+    assert "[REDACTED_IBAN]" in redacted
+
+    # 3. Demo mode gate hides /api/auth/demo-tenants when disabled
+    monkeypatch.setenv("ENABLE_DEMO_MODE", "false")
+    get_settings.cache_clear()
+    try:
+        assert client.get("/api/auth/demo-tenants").status_code == 404
+    finally:
+        monkeypatch.delenv("ENABLE_DEMO_MODE", raising=False)
+        get_settings.cache_clear()
+
+    # 4. Upload size cap returns HTTP 413
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+    monkeypatch.setenv("MAX_UPLOAD_SIZE_MB", "1")
+    get_settings.cache_clear()
+    try:
+        oversized = b"A" * (1024 * 1024 + 100)
+        resp = client.post(
+            "/api/documents/upload",
+            headers=headers,
+            files={"file": ("huge.txt", oversized, "text/plain")},
+        )
+        assert resp.status_code == 413
+    finally:
+        monkeypatch.delenv("MAX_UPLOAD_SIZE_MB", raising=False)
+        get_settings.cache_clear()
+
+    # 5. Rate limiter returns 429 with Retry-After when threshold exceeded
+    reset_rate_limits()
+    monkeypatch.setenv("RATE_LIMIT_QUERY_PER_MIN", "2")
+    get_settings.cache_clear()
+    try:
+        for _ in range(2):
+            ok = client.post("/api/query", headers=headers, json={"query": "CB-409", "top_k": 2})
+            assert ok.status_code == 200
+        limited = client.post("/api/query", headers=headers, json={"query": "CB-409", "top_k": 2})
+        assert limited.status_code == 429
+        assert "retry-after" in limited.headers
+    finally:
+        monkeypatch.delenv("RATE_LIMIT_QUERY_PER_MIN", raising=False)
+        get_settings.cache_clear()
+        reset_rate_limits()
+
+
+def test_eu_openai_compatible_provider_integration(monkeypatch):
+    """Verifies self-hosted / EU OpenAI-compatible LLM (Ollama/vLLM/Mistral EU) routing & residency label."""
+    from unittest.mock import MagicMock
+
+    from app.core.config import get_settings
+    from app.services.hybrid_search import HybridResult
+    from app.services.rag_pipeline import RAGPipeline
+
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setenv("OPENAI_COMPAT_BASE_URL", "http://localhost:11434/v1")
+    monkeypatch.setenv("OPENAI_COMPAT_CHAT_MODEL", "mistral-nemo:12b")
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        assert "On-Prem" in settings.active_data_residency
+        rag = RAGPipeline()
+        assert rag.active_llm_name == "mistral-nemo:12b"
+
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status.return_value = None
+        fake_resp.json.return_value = {
+            "choices": [{"message": {"content": "Störungscode AW-404 tritt unter 4,2 bar auf [1]."}}]
+        }
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def post(self, url, headers=None, json=None, **kwargs):
+                assert url == "http://localhost:11434/v1/chat/completions"
+                assert json["model"] == "mistral-nemo:12b"
+                return fake_resp
+
+        monkeypatch.setattr("app.services.rag_pipeline.httpx.Client", FakeClient)
+        hit = HybridResult(
+            chunk_id="c_de_1",
+            document_id="d_de_1",
+            document_title="Wartungshandbuch",
+            filename="wartung.md",
+            source_type="notion",
+            department="Engineering",
+            confidentiality="Internal",
+            chunk_index=0,
+            content="Sinkt der Kühlmitteldruck unter 4,2 bar, löst Störungscode AW-404 aus.",
+            metadata={},
+            bm25_score=4.0,
+            dense_score=0.9,
+            rrf_score=0.95,
+            bm25_rank=1,
+            dense_rank=1,
+        )
+        ans = rag._generate_answer("Wann löst AW-404 aus?", [hit])
+        assert "AW-404" in ans
+        assert "[1]" in ans
+    finally:
+        monkeypatch.delenv("LLM_PROVIDER", raising=False)
+        monkeypatch.delenv("OPENAI_COMPAT_BASE_URL", raising=False)
+        monkeypatch.delenv("OPENAI_COMPAT_CHAT_MODEL", raising=False)
+        get_settings.cache_clear()
+
+
+def test_url_ingestion_ssrf_protection_and_resync(client: TestClient, monkeypatch):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+
+    # SSRF guard blocks localhost and private/non-http URLs
+    for bad_url in ("http://127.0.0.1:8005/api/health", "http://localhost/internal", "file:///etc/passwd"):
+        r = client.post("/api/documents/url", headers=headers, json={"url": bad_url})
+        assert r.status_code == 400, f"Expected 400 for {bad_url}, got {r.status_code}"
+
+    # Mock public docs fetch and verify ingestion + resync
+    call_count = {"n": 0}
+
+    def _fake_fetch(url: str):
+        call_count["n"] += 1
+        return (
+            "Acme Public API Changelog",
+            f"API v4.{call_count['n']} introduces instant SEPA settlement webhooks with code WH-900{call_count['n']} and 99.99% delivery SLA.",
+        )
+
+    monkeypatch.setattr("app.api.documents.fetch_url_content", _fake_fetch)
+    created = client.post(
+        "/api/documents/url",
+        headers=headers,
+        json={"url": "https://docs.example.com/changelog", "department": "Engineering", "tags": ["docs", "api"]},
+    )
+    assert created.status_code == 201, created.text
+    doc = created.json()
+    assert doc["source_type"] == "web_url"
+
+    # Re-sync updates content in place
+    resynced = client.post(f"/api/documents/{doc['id']}/resync", headers=headers)
+    assert resynced.status_code == 200, resynced.text
+    new_doc = resynced.json()
+
+    q = client.post(
+        "/api/query",
+        headers=headers,
+        json={"query": "What is webhook code WH-9002?", "filters": {"source_type": "web_url"}},
+    )
+    assert q.status_code == 200
+    assert "WH-9002" in q.json()["answer"]
+
+    assert client.delete(f"/api/documents/{new_doc['id']}", headers=headers).status_code == 200
+
+
+def test_sse_chat_streaming_and_eval_report_exports(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+
+    # 1. SSE streaming chat endpoint emits meta, token, and done events and persists messages
+    sess = client.post("/api/chat/sessions", headers=headers, json={}).json()
+    stream_resp = client.post(
+        f"/api/chat/sessions/{sess['id']}/messages/stream",
+        headers=headers,
+        json={"message": "What triggers circuit breaker CB-409?", "top_k": 3},
+    )
+    assert stream_resp.status_code == 200
+    assert "text/event-stream" in stream_resp.headers["content-type"]
+    raw_sse = stream_resp.text
+    assert "event: meta" in raw_sse
+    assert "event: token" in raw_sse
+    assert "event: done" in raw_sse
+    assert "CB-409" in raw_sse
+
+    msgs = client.get(f"/api/chat/sessions/{sess['id']}/messages", headers=headers).json()
+    assert len(msgs) == 2
+
+    # 2. Exportable Eval Benchmark reports (CSV, Markdown, JSON)
+    run = client.post(
+        "/api/evaluations/runs",
+        headers=headers,
+        json={"search_mode": "hybrid", "top_k": 4},
+    ).json()
+    run_id = run["id"]
+
+    csv_exp = client.get(f"/api/evaluations/runs/{run_id}/export?format=csv", headers=headers)
+    assert csv_exp.status_code == 200
+    assert "text/csv" in csv_exp.headers["content-type"]
+    assert "faithfulness_score" in csv_exp.text
+
+    md_exp = client.get(f"/api/evaluations/runs/{run_id}/export?format=markdown", headers=headers)
+    assert md_exp.status_code == 200
+    assert "# RAG Evaluation Benchmark Report" in md_exp.text
+
+    json_exp = client.get(f"/api/evaluations/runs/{run_id}/export?format=json", headers=headers)
+    assert json_exp.status_code == 200
+    assert json_exp.json()["id"] == run_id
 
 
 
