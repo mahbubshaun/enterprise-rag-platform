@@ -136,8 +136,40 @@ class ApiClient {
     })
   }
 
-  getDocumentChunks(documentId: string): Promise<DocumentChunk[]> {
-    return this.request(`/api/documents/${documentId}/chunks`)
+  async getDocumentChunks(
+    documentId: string,
+    options?: { limit?: number; offset?: number; q?: string }
+  ): Promise<{ items: DocumentChunk[]; total: number | null }> {
+    const params = new URLSearchParams()
+    if (options?.limit !== undefined) params.set('limit', String(options.limit))
+    if (options?.offset !== undefined) params.set('offset', String(options.offset))
+    if (options?.q?.trim()) params.set('q', options.q.trim())
+    const qs = params.toString() ? `?${params.toString()}` : ''
+
+    const headers: Record<string, string> = {}
+    if (this.accessToken) {
+      headers['Authorization'] = `Bearer ${this.accessToken}`
+    }
+
+    const res = await fetch(`${API_BASE}/api/documents/${documentId}/chunks${qs}`, { headers })
+    if (!res.ok) {
+      let detail = `Request failed (${res.status})`
+      try {
+        const err = await res.json()
+        detail = err.detail || detail
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(detail)
+    }
+
+    const totalHeader = res.headers.get('X-Total-Count')
+    const parsedTotal = totalHeader !== null ? parseInt(totalHeader, 10) : NaN
+    const items = (await res.json()) as DocumentChunk[]
+    return {
+      items,
+      total: Number.isNaN(parsedTotal) ? null : parsedTotal,
+    }
   }
 
   deleteDocument(documentId: string): Promise<{ status: string; document_id: string }> {

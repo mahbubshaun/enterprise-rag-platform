@@ -1,10 +1,13 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   BookOpen,
+  ChevronLeft,
+  ChevronRight,
   Database,
   Eye,
   FileText,
   FileUp,
+  Search,
   Trash2,
   X,
   CheckCircle2,
@@ -39,10 +42,86 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
   const [dbFormat, setDbFormat] = useState<'sql' | 'csv' | 'json'>('sql')
   const [dbContent, setDbContent] = useState('')
 
-  // Chunk Inspector modal
+  // Chunk Inspector modal (paginated so large documents with thousands of chunks never freeze the UI)
+  const CHUNKS_PER_PAGE = 25
   const [inspectDoc, setInspectDoc] = useState<DocumentSummary | null>(null)
   const [chunks, setChunks] = useState<DocumentChunk[]>([])
+  const [chunkTotal, setChunkTotal] = useState<number>(0)
+  const [chunkPage, setChunkPage] = useState<number>(0)
+  const [chunkSearchInput, setChunkSearchInput] = useState<string>('')
+  const [chunkSearchQuery, setChunkSearchQuery] = useState<string>('')
+  const [jumpChunkInput, setJumpChunkInput] = useState<string>('')
   const [loadingChunks, setLoadingChunks] = useState(false)
+  const [chunkError, setChunkError] = useState<string | null>(null)
+  const [expandedLongChunks, setExpandedLongChunks] = useState<Record<string, boolean>>({})
+  const chunkRequestSeqRef = useRef(0)
+  const chunkListScrollRef = useRef<HTMLDivElement | null>(null)
+
+  const fetchChunkPage = useCallback(
+    async (doc: DocumentSummary, page: number, query: string) => {
+      const seq = ++chunkRequestSeqRef.current
+      setLoadingChunks(true)
+      setChunkError(null)
+      try {
+        const offset = page * CHUNKS_PER_PAGE
+        const res = await api.getDocumentChunks(doc.id, {
+          limit: CHUNKS_PER_PAGE,
+          offset,
+          q: query || undefined,
+        })
+        if (seq !== chunkRequestSeqRef.current) return
+
+        // Defensive client-side slicing in case an older backend ignores limit/offset
+        if (res.total === null && res.items.length > CHUNKS_PER_PAGE) {
+          const filtered = query
+            ? res.items.filter((c) => c.content.toLowerCase().includes(query.toLowerCase()))
+            : res.items
+          setChunkTotal(filtered.length)
+          setChunks(filtered.slice(offset, offset + CHUNKS_PER_PAGE))
+        } else {
+          setChunks(res.items.slice(0, CHUNKS_PER_PAGE))
+          setChunkTotal(res.total ?? (query ? res.items.length : doc.chunk_count))
+        }
+        chunkListScrollRef.current?.scrollTo({ top: 0 })
+      } catch (err) {
+        if (seq !== chunkRequestSeqRef.current) return
+        setChunks([])
+        setChunkError(err instanceof Error ? err.message : 'Failed to load chunks')
+      } finally {
+        if (seq === chunkRequestSeqRef.current) {
+          setLoadingChunks(false)
+        }
+      }
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!inspectDoc) return
+    const next = chunkSearchInput.trim()
+    if (next === chunkSearchQuery) return
+    const timer = window.setTimeout(() => {
+      setChunkPage(0)
+      setChunkSearchQuery(next)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [chunkSearchInput, chunkSearchQuery, inspectDoc])
+
+  useEffect(() => {
+    if (!inspectDoc) return
+    fetchChunkPage(inspectDoc, chunkPage, chunkSearchQuery)
+  }, [inspectDoc, chunkPage, chunkSearchQuery, fetchChunkPage])
+
+  useEffect(() => {
+    if (!inspectDoc) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInspectDoc(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [inspectDoc])
 
   const handleFileUpload = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -136,17 +215,36 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
     }
   }
 
-  const handleInspect = async (doc: DocumentSummary) => {
+  const handleInspect = (doc: DocumentSummary) => {
     setInspectDoc(doc)
-    setLoadingChunks(true)
-    try {
-      const data = await api.getDocumentChunks(doc.id)
-      setChunks(data)
-    } catch {
-      setChunks([])
-    } finally {
-      setLoadingChunks(false)
-    }
+    setChunks([])
+    setChunkTotal(doc.chunk_count)
+    setChunkPage(0)
+    setChunkSearchInput('')
+    setChunkSearchQuery('')
+    setJumpChunkInput('')
+    setChunkError(null)
+    setExpandedLongChunks({})
+  }
+
+  const handleCloseInspect = () => {
+    chunkRequestSeqRef.current++
+    setInspectDoc(null)
+    setChunks([])
+    setChunkError(null)
+  }
+
+  const totalChunkPages = Math.max(1, Math.ceil(chunkTotal / CHUNKS_PER_PAGE))
+
+  const handleJumpToChunk = (e: React.FormEvent) => {
+    e.preventDefault()
+    const targetIdx = parseInt(jumpChunkInput, 10)
+    if (Number.isNaN(targetIdx) || targetIdx < 0) return
+    const targetPage = Math.min(totalChunkPages - 1, Math.floor(targetIdx / CHUNKS_PER_PAGE))
+    setChunkSearchInput('')
+    setChunkSearchQuery('')
+    setChunkPage(targetPage)
+    setJumpChunkInput('')
   }
 
   const handleDelete = async (doc: DocumentSummary) => {
@@ -469,43 +567,163 @@ export const DocumentHub: React.FC<DocumentHubProps> = ({ documents, onRefresh }
         </div>
       </div>
 
-      {/* Chunk Inspector Modal */}
+      {/* Chunk Inspector Modal (Paginated for large documents) */}
       {inspectDoc && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[82vh] flex flex-col shadow-2xl">
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between">
-              <div>
-                <h4 className="text-sm font-semibold text-white">{inspectDoc.title}</h4>
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={handleCloseInspect}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-semibold text-white truncate">{inspectDoc.title}</h4>
                 <p className="text-xs text-slate-400 font-mono mt-0.5">
-                  {inspectDoc.id} • {inspectDoc.chunk_count} chunks • {inspectDoc.char_count} chars
+                  {inspectDoc.id} • {inspectDoc.chunk_count.toLocaleString()} chunks •{' '}
+                  {inspectDoc.char_count.toLocaleString()} chars
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setInspectDoc(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                onClick={handleCloseInspect}
+                className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 overflow-y-auto space-y-3">
-              {loadingChunks ? (
-                <div className="text-xs text-slate-400">Loading indexed chunks...</div>
-              ) : (
-                chunks.map((c) => (
-                  <div
-                    key={c.id}
-                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+
+            {/* Search & Jump Controls */}
+            <div className="px-5 py-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={chunkSearchInput}
+                  onChange={(e) => setChunkSearchInput(e.target.value)}
+                  placeholder="Search inside chunks..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              {inspectDoc.chunk_count > CHUNKS_PER_PAGE && (
+                <form onSubmit={handleJumpToChunk} className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    max={Math.max(0, inspectDoc.chunk_count - 1)}
+                    value={jumpChunkInput}
+                    onChange={(e) => setJumpChunkInput(e.target.value)}
+                    placeholder="Chunk #"
+                    className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600 text-xs font-medium text-slate-200 hover:text-white transition-colors cursor-pointer"
                   >
-                    <div className="flex items-center justify-between text-[11px] font-mono text-indigo-300 mb-2">
-                      <span>Chunk #{c.chunk_index} ({c.id})</span>
-                      <span>{c.token_count} tokens</span>
+                    Jump
+                  </button>
+                </form>
+              )}
+              <span className="text-[11px] font-mono text-slate-400 ml-auto">
+                {chunkTotal === 0
+                  ? '0 matches'
+                  : `Showing ${(chunkPage * CHUNKS_PER_PAGE + 1).toLocaleString()}–${Math.min(
+                      (chunkPage + 1) * CHUNKS_PER_PAGE,
+                      chunkTotal
+                    ).toLocaleString()} of ${chunkTotal.toLocaleString()}`}
+              </span>
+            </div>
+
+            <div ref={chunkListScrollRef} className="p-5 overflow-y-auto space-y-3 flex-1">
+              {loadingChunks ? (
+                <div className="py-10 text-center text-xs text-slate-400">
+                  Loading chunks page {chunkPage + 1}...
+                </div>
+              ) : chunkError ? (
+                <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-center justify-between gap-3">
+                  <span>{chunkError}</span>
+                  <button
+                    type="button"
+                    onClick={() => fetchChunkPage(inspectDoc, chunkPage, chunkSearchQuery)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-white font-medium cursor-pointer shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : chunks.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  {chunkSearchQuery
+                    ? `No chunks matched "${chunkSearchQuery}".`
+                    : 'No chunks available for this document.'}
+                </div>
+              ) : (
+                chunks.map((c) => {
+                  const isLong = c.content.length > 2000
+                  const isExpanded = !!expandedLongChunks[c.id]
+                  const displayContent =
+                    isLong && !isExpanded ? `${c.content.slice(0, 2000)}...` : c.content
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-indigo-300 mb-2">
+                        <span>
+                          Chunk #{c.chunk_index} ({c.id})
+                          {typeof c.metadata?.page_number === 'number' && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                              Page {c.metadata.page_number}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0">{c.token_count} tokens</span>
+                      </div>
+                      <p className="text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                        {displayContent}
+                      </p>
+                      {isLong && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedLongChunks((prev) => ({ ...prev, [c.id]: !isExpanded }))
+                          }
+                          className="mt-2 text-[11px] text-indigo-400 hover:text-indigo-300 font-medium cursor-pointer"
+                        >
+                          {isExpanded ? 'Show less' : `Show full chunk (${c.content.length.toLocaleString()} chars)`}
+                        </button>
+                      )}
                     </div>
-                    <p className="text-slate-300 whitespace-pre-wrap leading-relaxed">{c.content}</p>
-                  </div>
-                ))
+                  )
+                })
               )}
             </div>
+
+            {/* Pagination Footer */}
+            {totalChunkPages > 1 && (
+              <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  disabled={chunkPage === 0 || loadingChunks}
+                  onClick={() => setChunkPage((p) => Math.max(0, p - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" /> Previous
+                </button>
+                <span className="font-mono text-slate-400">
+                  Page {(chunkPage + 1).toLocaleString()} / {totalChunkPages.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  disabled={chunkPage >= totalChunkPages - 1 || loadingChunks}
+                  onClick={() => setChunkPage((p) => Math.min(totalChunkPages - 1, p + 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium cursor-pointer"
+                >
+                  Next <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

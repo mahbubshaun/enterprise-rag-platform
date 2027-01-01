@@ -93,6 +93,7 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON document_chunks(tenant_id);
             CREATE INDEX IF NOT EXISTS idx_chunks_doc ON document_chunks(document_id);
+            CREATE INDEX IF NOT EXISTS idx_chunks_doc_order ON document_chunks(document_id, tenant_id, chunk_index);
 
             CREATE TABLE IF NOT EXISTS audit_logs (
                 id TEXT PRIMARY KEY,

@@ -485,5 +485,56 @@ def test_eval_suite_runs_mode_comparison_and_tenant_isolation(client: TestClient
     assert client.delete(f"/api/evaluations/cases/{created_id}", headers=acme_headers).status_code == 200
 
 
+def test_document_chunks_pagination_and_search(client: TestClient):
+    acme_auth = _login(client, "sarah.chen@acmefintech.io")
+    headers = {"Authorization": f"Bearer {acme_auth['access_token']}"}
+
+    # Ingest a large multi-chunk Notion document (~12+ chunks)
+    sections = [
+        f"Section {i}: Enterprise ledger reconciliation record REF-{i:04d} with audit checkpoint alpha-{i}."
+        + (" Standardized compliance verification details for multi-tenant ledger settlement." * 6)
+        for i in range(15)
+    ]
+    created = client.post(
+        "/api/documents/notion",
+        headers=headers,
+        json={
+            "title": "Large Paginated Ledger Spec",
+            "content": "\n\n".join(sections),
+            "department": "Finance",
+            "confidentiality": "Internal",
+            "tags": ["pagination-test"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    doc = created.json()
+    assert doc["chunk_count"] >= 10
+
+    # Page 1: limit=5, offset=0
+    p1 = client.get(f"/api/documents/{doc['id']}/chunks?limit=5&offset=0", headers=headers)
+    assert p1.status_code == 200
+    assert int(p1.headers["x-total-count"]) == doc["chunk_count"]
+    p1_items = p1.json()
+    assert len(p1_items) == 5
+    assert [c["chunk_index"] for c in p1_items] == [0, 1, 2, 3, 4]
+
+    # Page 2: limit=5, offset=5
+    p2 = client.get(f"/api/documents/{doc['id']}/chunks?limit=5&offset=5", headers=headers)
+    assert p2.status_code == 200
+    p2_items = p2.json()
+    assert len(p2_items) == 5
+    assert [c["chunk_index"] for c in p2_items] == [5, 6, 7, 8, 9]
+
+    # Server-side keyword search inside chunks
+    search_resp = client.get(f"/api/documents/{doc['id']}/chunks?limit=25&offset=0&q=REF-0012", headers=headers)
+    assert search_resp.status_code == 200
+    search_items = search_resp.json()
+    assert int(search_resp.headers["x-total-count"]) >= 1
+    assert any("REF-0012" in c["content"] for c in search_items)
+
+    # Clean up test document
+    assert client.delete(f"/api/documents/{doc['id']}", headers=headers).status_code == 200
+
+
 
 

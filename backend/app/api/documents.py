@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.core.database import get_db_connection
 from app.core.security import AuthenticatedUser, get_current_user, require_roles
@@ -245,9 +245,15 @@ def import_db_dump(
 @router.get("/{document_id}/chunks", response_model=list[DocumentChunkOut])
 def get_document_chunks(
     document_id: str,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    q: Optional[str] = Query(default=None, max_length=200),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> list[DocumentChunkOut]:
-    """Returns indexed chunks for a document, strictly verifying tenant ownership."""
+    """Returns paginated indexed chunks for a document, strictly verifying tenant ownership."""
+    search_term = q.strip() if q else ""
+
     with get_db_connection() as conn:
         doc = conn.execute(
             "SELECT id FROM documents WHERE id = ? AND tenant_id = ?",
@@ -256,15 +262,29 @@ def get_document_chunks(
         if not doc:
             raise HTTPException(status_code=404, detail="Document not found in your organization.")
 
+        where_sql = "WHERE document_id = ? AND tenant_id = ?"
+        params: list[object] = [document_id, user.tenant_id]
+        if search_term:
+            where_sql += " AND LOWER(content) LIKE ?"
+            params.append(f"%{search_term.lower()}%")
+
+        total_count = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM document_chunks {where_sql}",
+            params,
+        ).fetchone()["cnt"]
+
         rows = conn.execute(
-            """
+            f"""
             SELECT id, document_id, chunk_index, content, metadata_json, token_count
             FROM document_chunks
-            WHERE document_id = ? AND tenant_id = ?
+            {where_sql}
             ORDER BY chunk_index ASC
+            LIMIT ? OFFSET ?
             """,
-            (document_id, user.tenant_id),
+            [*params, limit, offset],
         ).fetchall()
+
+    response.headers["X-Total-Count"] = str(total_count)
 
     return [
         DocumentChunkOut(
