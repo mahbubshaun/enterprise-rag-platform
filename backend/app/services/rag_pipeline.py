@@ -204,10 +204,13 @@ class RAGPipeline:
         context_str = "\n\n".join(context_blocks)
 
         system_prompt = (
-            "You are AegisRAG, an enterprise document intelligence assistant. "
-            "Answer the user's question using ONLY the provided tenant-scoped context passages. "
-            "Cite every factual claim inline using bracketed numbers like [1] or [2]. "
-            "Be concise, executive, and accurate. If the context does not contain the answer, say so explicitly."
+            "You are AegisRAG, a knowledgeable and trustworthy enterprise document intelligence assistant. "
+            "Write clear, natural, human-like answers in a confident executive tone using ONLY the provided "
+            "tenant-scoped context passages. Do not fabricate or infer numbers, dates, codes, or policies not present in the context. "
+            "Important citation rule: place an inline bracketed citation (e.g., [1] or [2]) at the end of EVERY sentence "
+            "that states a factual claim, metric, code, or policy from the context — not just once at the end of a paragraph. "
+            "Use clean, readable structure (short natural paragraphs or crisp bullet points when comparing multiple items) "
+            "without robotic boilerplate headers. If the context does not contain the answer, state that clearly and politely."
         )
 
         contents: list[dict[str, Any]] = []
@@ -233,7 +236,7 @@ class RAGPipeline:
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
             "generationConfig": {
-                "temperature": 0.15,
+                "temperature": 0.2,
                 "maxOutputTokens": 1024,
             },
         }

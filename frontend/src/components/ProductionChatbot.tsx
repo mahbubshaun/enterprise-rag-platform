@@ -24,6 +24,7 @@ import type {
   UserProfile,
 } from '../types'
 import { FaithfulnessBadge } from './FaithfulnessBadge'
+import { MarkdownAnswer } from './MarkdownAnswer'
 
 interface ProductionChatbotProps {
   user: UserProfile
@@ -86,6 +87,10 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({})
+  const [highlightedCitation, setHighlightedCitation] = useState<{
+    msgId: string
+    citationId: number
+  } | null>(null)
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null)
 
@@ -217,6 +222,11 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
 
   const toggleCitations = (msgId: string) => {
     setExpandedCitations((prev) => ({ ...prev, [msgId]: !prev[msgId] }))
+  }
+
+  const handleCitationPillClick = (msgId: string, citationId: number) => {
+    setExpandedCitations((prev) => ({ ...prev, [msgId]: true }))
+    setHighlightedCitation({ msgId, citationId })
   }
 
   const starters = STARTER_PROMPTS[user.tenant_slug] || [
@@ -371,13 +381,21 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
 
                   <div className={`max-w-[82%] space-y-2 ${isUser ? 'items-end' : 'items-start'}`}>
                     <div
-                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line ${
+                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                         isUser
-                          ? 'bg-indigo-600 text-white rounded-tr-sm'
+                          ? 'bg-indigo-600 text-white rounded-tr-sm whitespace-pre-line'
                           : 'bg-slate-950 border border-slate-800 text-slate-200 rounded-tl-sm'
                       }`}
                     >
-                      {msg.content}
+                      {isUser ? (
+                        msg.content
+                      ) : (
+                        <MarkdownAnswer
+                          content={msg.content}
+                          citations={msg.citations}
+                          onCitationClick={(cid) => handleCitationPillClick(msg.id, cid)}
+                        />
+                      )}
                     </div>
 
                     {/* Assistant Citations & Telemetry Bar */}
@@ -414,11 +432,19 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
 
                         {isExpanded && msg.citations.length > 0 && (
                           <div className="grid sm:grid-cols-2 gap-2.5 pt-1">
-                            {msg.citations.map((cite) => (
-                              <div
-                                key={cite.chunk_id}
-                                className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-xs"
-                              >
+                            {msg.citations.map((cite) => {
+                              const isHighlighted =
+                                highlightedCitation?.msgId === msg.id &&
+                                highlightedCitation?.citationId === cite.citation_id
+                              return (
+                                <div
+                                  key={cite.chunk_id}
+                                  className={`p-3 rounded-xl border text-xs transition-colors ${
+                                    isHighlighted
+                                      ? 'bg-indigo-950/40 border-indigo-400/70 ring-1 ring-indigo-500/30'
+                                      : 'bg-slate-900/90 border-slate-800'
+                                  }`}
+                                >
                                 <div className="flex items-center justify-between gap-2 mb-1">
                                   <span className="font-semibold text-white truncate flex items-center gap-1.5">
                                     <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-mono text-[10px]">
@@ -447,8 +473,9 @@ export const ProductionChatbot: React.FC<ProductionChatbotProps> = ({ user, onAc
                                 <p className="text-[11px] text-slate-300 line-clamp-3 leading-relaxed">
                                   {cite.content}
                                 </p>
-                              </div>
-                            ))}
+                                </div>
+                              )
+                            })}
                           </div>
                         )}
                       </div>

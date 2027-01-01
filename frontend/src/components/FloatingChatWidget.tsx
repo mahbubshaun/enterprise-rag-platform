@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Bot, MessageCircle, Send, ShieldCheck, X } from 'lucide-react'
 import { api } from '../api'
 import type { ChatMessageOut, UserProfile } from '../types'
+import { MarkdownAnswer } from './MarkdownAnswer'
 
 interface FloatingChatWidgetProps {
   user: UserProfile
@@ -92,13 +93,17 @@ export const FloatingChatWidget: React.FC<FloatingChatWidgetProps> = ({ user, on
                 className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] rounded-xl px-3 py-2 text-xs leading-relaxed whitespace-pre-line ${
+                  className={`max-w-[85%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
                     m.role === 'user'
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-indigo-600 text-white whitespace-pre-line'
                       : 'bg-slate-900 border border-slate-800 text-slate-200'
                   }`}
                 >
-                  {m.content}
+                  {m.role === 'user' ? (
+                    m.content
+                  ) : (
+                    <MarkdownAnswer content={m.content} citations={m.citations} compact />
+                  )}
                   {m.role === 'assistant' && m.citations.length > 0 && (
                     <div className="mt-2 pt-1.5 border-t border-slate-800 text-[10px] text-indigo-300">
                       Sources: {m.citations.map((c) => `[${c.citation_id}] ${c.document_title}`).join(' • ')}

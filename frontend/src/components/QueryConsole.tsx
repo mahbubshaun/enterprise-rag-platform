@@ -13,6 +13,7 @@ import {
 import { api } from '../api'
 import type { MetadataFilter, QueryResponse, UserProfile } from '../types'
 import { FaithfulnessBadge } from './FaithfulnessBadge'
+import { MarkdownAnswer } from './MarkdownAnswer'
 
 interface QueryConsoleProps {
   user: UserProfile
@@ -251,8 +252,8 @@ export const QueryConsole: React.FC<QueryConsoleProps> = ({ user, onQueryComplet
                 </div>
               </div>
 
-              <div className="mt-5 text-sm text-slate-200 leading-relaxed whitespace-pre-line">
-                {response.answer}
+              <div className="mt-5 text-sm text-slate-200 leading-relaxed">
+                <MarkdownAnswer content={response.answer} citations={response.citations} />
               </div>
 
               {response.evaluation && (
