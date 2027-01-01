@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import time
 from typing import Sequence
 
 import httpx
@@ -113,7 +114,7 @@ class EmbeddingService:
         all_embeddings: list[list[float]] = []
         batch_size = 100
 
-        with httpx.Client(timeout=25.0) as client:
+        with httpx.Client(timeout=30.0) as client:
             for start in range(0, len(texts), batch_size):
                 batch = texts[start : start + batch_size]
                 requests_payload = [
@@ -125,8 +126,15 @@ class EmbeddingService:
                     }
                     for t in batch
                 ]
-                resp = client.post(url, json={"requests": requests_payload})
-                resp.raise_for_status()
+                resp = None
+                for attempt in range(3):
+                    resp = client.post(url, json={"requests": requests_payload})
+                    if resp.status_code in (429, 503) and attempt < 2:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    resp.raise_for_status()
+                    break
+                assert resp is not None
                 items = resp.json().get("embeddings", [])
                 for item in items:
                     all_embeddings.append(item["values"])
