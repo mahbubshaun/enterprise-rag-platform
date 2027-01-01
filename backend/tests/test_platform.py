@@ -536,5 +536,92 @@ def test_document_chunks_pagination_and_search(client: TestClient):
     assert client.delete(f"/api/documents/{doc['id']}", headers=headers).status_code == 200
 
 
+def test_faithfulness_evaluator_scores_paraphrased_llm_high_and_catches_subtle_number_hallucination():
+    """Verifies natural LLM paraphrases score >= 0.85 (low risk) while wrong numbers on the same topic are still caught."""
+    from app.services.evaluation import RAGFaithfulnessEvaluator
+    from app.services.hybrid_search import HybridResult
+
+    evaluator = RAGFaithfulnessEvaluator()
+    hit1 = HybridResult(
+        chunk_id="c_inc_1",
+        document_id="d_inc_1",
+        document_title="Notion: Postmortem INC-2026-041 — EU SEPA Clearing Latency Spike",
+        filename="notion_postmortem_inc_2026_041.md",
+        source_type="notion",
+        department="Engineering",
+        confidentiality="Internal",
+        chunk_index=0,
+        content=(
+            "On November 14, 2026 at 09:12 UTC, incident INC-2026-041 caused EU SEPA P99 settlement latency in "
+            "eu-central-1 to spike from 42ms to 1,840ms for 11 minutes, affecting 3.2% of clearing batches with zero lost transactions. "
+            "The root cause was a reconciliation job opening 460 direct PostgreSQL connections during peak European market open, "
+            "exhausting RDS max_connections (500) and queueing real-time authorization writes."
+        ),
+        metadata={},
+        bm25_score=5.0,
+        dense_score=0.90,
+        rrf_score=0.98,
+        bm25_rank=1,
+        dense_rank=1,
+    )
+    hit2 = HybridResult(
+        chunk_id="c_inc_2",
+        document_id="d_inc_1",
+        document_title="Notion: Postmortem INC-2026-041 — EU SEPA Clearing Latency Spike",
+        filename="notion_postmortem_inc_2026_041.md",
+        source_type="notion",
+        department="Engineering",
+        confidentiality="Internal",
+        chunk_index=1,
+        content=(
+            "To permanently resolve INC-2026-041, Engineering deployed PgBouncer in transaction-pooling mode capping "
+            "2,000 application client sockets down to 180 persistent database backend connections, routed all batch "
+            "reconciliation queries to dedicated read replicas with a 15-second statement_timeout, and added Datadog "
+            "saturation alerts at 70% pool utilization to #payments-ops."
+        ),
+        metadata={},
+        bm25_score=4.5,
+        dense_score=0.86,
+        rrf_score=0.92,
+        bm25_rank=2,
+        dense_rank=2,
+    )
+
+    gemini_paraphrase = (
+        "Incident INC-2026-041 was caused by a reconciliation job that opened 460 direct PostgreSQL connections "
+        "during the peak European market open [1]. This activity exhausted the RDS maximum connections limit of 500, "
+        "which subsequently queued real-time authorization writes and caused the EU SEPA P99 settlement latency in "
+        "eu-central-1 to spike from 42ms to 1,840ms for 11 minutes [1]. While 3.2% of clearing batches were affected, "
+        "there were zero lost transactions [1].\n\n"
+        "To permanently resolve the incident, Engineering implemented the following remediation measures:\n"
+        "* Deployed PgBouncer in transaction-pooling mode to cap 2,000 application client sockets down to 180 persistent database backend connections [2].\n"
+        "* Routed all batch reconciliation queries to dedicated read replicas equipped with a 15-second statement timeout [2].\n"
+        "* Added Datadog saturation alerts at 70% pool utilization directed to `#payments-ops` [2]."
+    )
+
+    rep = evaluator.evaluate(
+        query="What caused incident INC-2026-041 in EU SEPA clearing and how was it fixed?",
+        answer=gemini_paraphrase,
+        results=[hit1, hit2],
+    )
+    assert rep["citation_coverage"] == 1.0
+    assert rep["faithfulness_score"] >= 0.85
+    assert rep["hallucination_risk"] == "low"
+    assert rep["warnings"] == []
+
+    # Subtle numeric hallucination (same topic, fabricated numbers) MUST NOT be marked low risk
+    subtle_hallucination = (
+        "Incident INC-2026-041 opened 920 PostgreSQL connections and spiked latency to 4,500ms for 45 minutes [1]."
+    )
+    bad_rep = evaluator.evaluate(
+        query="What caused incident INC-2026-041 in EU SEPA clearing?",
+        answer=subtle_hallucination,
+        results=[hit1, hit2],
+    )
+    assert bad_rep["hallucination_risk"] != "low"
+    assert len(bad_rep["warnings"]) >= 1
+    assert any(c["unverified_literals"] for c in bad_rep["claims"])
+
+
 
 

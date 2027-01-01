@@ -17,6 +17,11 @@ STOP_WORDS = {
     "than", "that", "the", "their", "them", "then", "there", "these", "they", "this",
     "those", "to", "under", "up", "us", "was", "we", "were", "what", "when", "where",
     "which", "while", "who", "why", "will", "with", "would", "you", "your",
+    "also", "just", "only", "very", "well", "using", "used", "via", "within", "across",
+    "between", "through", "during", "following", "subsequently", "however", "therefore",
+    "additionally", "specifically", "both", "each", "every", "either", "neither", "per",
+    "onto", "upon", "since", "until", "before", "after", "because", "although", "though",
+    "whether", "without", "instead", "rather", "about", "above", "below",
 }
 
 CITATION_RE = re.compile(r"\[(\d+)\]")
@@ -28,7 +33,68 @@ LITERAL_RE = re.compile(
 
 
 def _content_tokens(text: str) -> set[str]:
-    return {t for t in tokenize(text) if len(t) >= 2 and t not in STOP_WORDS}
+    tokens: set[str] = set()
+    for raw in tokenize(text):
+        parts = [raw]
+        if "_" in raw:
+            parts.extend(p for p in raw.split("_") if p)
+        for t in parts:
+            if len(t) >= 2 and t not in STOP_WORDS:
+                tokens.add(t)
+    return tokens
+
+
+def _light_stem(token: str) -> str:
+    """Lightweight morphological normalizer so natural LLM tense/plural inflections match source chunks."""
+    if len(token) <= 4 or token.isdigit():
+        return token
+    for suffix in ("ation", "ition", "ment", "ness", "ing", "ied", "ies", "ed", "es", "ly", "s"):
+        if token.endswith(suffix) and len(token) - len(suffix) >= 3:
+            return token[: -len(suffix)]
+    return token
+
+
+def _lexical_entailment(claim_tokens: set[str], scope_tokens: set[str]) -> float:
+    if not claim_tokens:
+        return 1.0
+    if not scope_tokens:
+        return 0.0
+
+    scope_stems = {_light_stem(t) for t in scope_tokens}
+    scope_prefixes = {t[:5] for t in scope_tokens if len(t) >= 5}
+    matched = 0.0
+    for tok in claim_tokens:
+        if tok in scope_tokens:
+            matched += 1.0
+        elif _light_stem(tok) in scope_stems:
+            matched += 0.95
+        elif len(tok) >= 5 and tok[:5] in scope_prefixes:
+            matched += 0.85
+        elif any(
+            (len(st) >= 3 and tok.startswith(st) and len(tok) - len(st) <= 4)
+            or (len(tok) >= 3 and st.startswith(tok) and len(st) - len(tok) <= 4)
+            for st in scope_tokens
+            if not st.isdigit() and not tok.isdigit()
+        ):
+            # Handles standard abbreviations such as max <-> maximum, config <-> configuration
+            matched += 0.85
+    return min(1.0, matched / len(claim_tokens))
+
+
+def _chunk_sentence_windows(text: str) -> list[str]:
+    """Splits a chunk into individual sentences and 2-sentence sliding windows for claim-level semantic entailment."""
+    raw_sents = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+", text)
+        if len(s.strip()) >= 15
+    ]
+    if not raw_sents:
+        return [text]
+    windows = list(raw_sents)
+    for i in range(len(raw_sents) - 1):
+        windows.append(f"{raw_sents[i]} {raw_sents[i + 1]}")
+    windows.append(text)
+    return windows
 
 
 def _extract_literals(text: str) -> set[str]:
@@ -64,9 +130,14 @@ def _split_answer_claims(answer: str) -> list[str]:
             continue
         if lower.startswith("based on your organization's indexed knowledge base") and ln.endswith(":"):
             continue
+        if ln.startswith("#"):
+            continue
         # Strip leading markdown bullet/numbering
         clean_ln = re.sub(r"^(?:[-*•]|\d+\.)\s+", "", ln).strip()
         if len(clean_ln) < 18:
+            continue
+        # Skip non-factual list lead-in lines ending with ':' when they contain no concrete literals or citations
+        if clean_ln.endswith(":") and not CITATION_RE.search(clean_ln) and not _extract_literals(clean_ln):
             continue
 
         # Split multi-sentence paragraphs into individual claims without detaching trailing [1] citation markers
@@ -143,6 +214,13 @@ class RAGFaithfulnessEvaluator:
             idx: self.embedder._embed_local(f"{r.document_title} {r.content}")
             for idx, r in chunk_map.items()
         }
+        chunk_window_vecs: dict[int, list[list[float]]] = {
+            idx: [
+                self.embedder._embed_local(win)
+                for win in _chunk_sentence_windows(f"{r.document_title}. {r.content}")
+            ]
+            for idx, r in chunk_map.items()
+        }
 
         all_context_tokens: set[str] = set().union(*chunk_tokens.values())
         all_context_raw_lower = " ".join(chunk_raw_lower.values())
@@ -179,23 +257,24 @@ class RAGFaithfulnessEvaluator:
             if valid_cite_ids:
                 scope_tokens = set().union(*(chunk_tokens[cid] for cid in valid_cite_ids))
                 scope_raw = " ".join(chunk_raw_lower[cid] for cid in valid_cite_ids)
-                if c_tokens:
-                    best_lex = len(c_tokens & scope_tokens) / len(c_tokens)
-                else:
-                    best_lex = 1.0
-                best_sem = max(_cosine_sim(c_vec, chunk_vecs[cid]) for cid in valid_cite_ids)
+                best_lex = _lexical_entailment(c_tokens, scope_tokens)
+                best_sem = max(
+                    _cosine_sim(c_vec, w_vec)
+                    for cid in valid_cite_ids
+                    for w_vec in chunk_window_vecs[cid]
+                )
             else:
                 scope_raw = all_context_raw_lower
                 for cid in candidate_ids:
-                    lex = (len(c_tokens & chunk_tokens[cid]) / len(c_tokens)) if c_tokens else 1.0
-                    sem = _cosine_sim(c_vec, chunk_vecs[cid])
+                    lex = _lexical_entailment(c_tokens, chunk_tokens[cid])
+                    sem = max(_cosine_sim(c_vec, w_vec) for w_vec in chunk_window_vecs[cid])
                     if lex > best_lex:
                         best_lex = lex
                     if sem > best_sem:
                         best_sem = sem
                 # Also allow union overlap across retrieved chunks with slight discount
                 if c_tokens:
-                    union_lex = len(c_tokens & all_context_tokens) / len(c_tokens)
+                    union_lex = _lexical_entailment(c_tokens, all_context_tokens)
                     best_lex = max(best_lex, union_lex * 0.92)
 
             # Verify concrete numbers, currencies, percentages, and error/compound codes
@@ -208,13 +287,18 @@ class RAGFaithfulnessEvaluator:
                         unverified_literals.append(lit)
 
             literal_factor = 1.0
+            verified_literal_bonus = 0.0
             if c_literals:
                 verified_ratio = (len(c_literals) - len(unverified_literals)) / len(c_literals)
-                literal_factor = 0.5 + 0.5 * verified_ratio
+                if unverified_literals:
+                    literal_factor = 0.45 + 0.55 * verified_ratio
+                else:
+                    # All concrete numbers/codes in the claim are verbatim-verified in the cited chunk(s)
+                    verified_literal_bonus = 0.08
                 unverified_literal_total += len(unverified_literals)
 
-            # Combined claim support score
-            raw_support = (0.68 * best_lex) + (0.32 * best_sem)
+            # Combined claim support score (weighted blend of morphological lexical + sentence-window semantic entailment)
+            raw_support = (0.62 * best_lex) + (0.38 * best_sem) + verified_literal_bonus
             if not valid_cite_ids:
                 raw_support *= 0.88  # small penalty for uncited factual claims
             support_score = max(0.0, min(1.0, raw_support * literal_factor))
