@@ -41,6 +41,14 @@ const STARTER_PROMPTS: Record<string, { label: string; prompt: string }[]> = {
       prompt: 'Explain our AES-256-GCM encryption policy and incident response RTO/RPO.',
     },
     {
+      label: 'SEPA Postmortem',
+      prompt: 'What caused incident INC-2026-041 in EU SEPA clearing and how was it fixed?',
+    },
+    {
+      label: 'AML-TIER-3 & FX-882',
+      prompt: 'When does AML-TIER-3 Enhanced Due Diligence trigger and what is hedging rule FX-882?',
+    },
+    {
       label: 'Enterprise ARR Dump',
       prompt: 'Break down our top enterprise contracts and Net Revenue Retention from SQL.',
     },
@@ -51,12 +59,20 @@ const STARTER_PROMPTS: Record<string, { label: string; prompt: string }[]> = {
       prompt: 'What is the Phase II dosage regimen and biomarker response rate for VB-774?',
     },
     {
-      label: 'HIPAA & 21 CFR Part 11',
-      prompt: 'How do we enforce HIPAA de-identification and FDA 21 CFR Part 11 audit trails?',
+      label: 'CAPA-418 HPLC Drift',
+      prompt: 'What caused CAPA-418 during GMP-LOT-2026-19 testing and what was the corrective action?',
     },
     {
-      label: 'Assay Screening CSV',
-      prompt: 'Which compound in batch 42 has the best IC50 and selectivity index?',
+      label: 'Cold-Chain SOP-LAB-309',
+      prompt: 'Under SOP-LAB-309, what temperature excursion triggers a biorepository freezer alarm?',
+    },
+    {
+      label: 'NGS-PIPE-v4 Pipeline',
+      prompt: 'What is the minimum ctDNA sequencing coverage depth and turnaround time for NGS-PIPE-v4?',
+    },
+    {
+      label: 'Assay Screening & Patents',
+      prompt: 'Which compound has the lowest IC50 in batch 42 and when does patent US-11842901-B2 expire?',
     },
   ],
 }

@@ -69,8 +69,12 @@ def _split_answer_claims(answer: str) -> list[str]:
         if len(clean_ln) < 18:
             continue
 
-        # Split multi-sentence paragraphs into individual claims
-        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\[\"*])", clean_ln) if s.strip()]
+        # Split multi-sentence paragraphs into individual claims without detaching trailing [1] citation markers
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+(?!\[\d+\])(?=[A-Z0-9\"*])", clean_ln)
+            if s.strip()
+        ]
         for sent in sentences:
             if len(sent) >= 18:
                 claims.append(sent)

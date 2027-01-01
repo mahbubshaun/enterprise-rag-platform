@@ -298,33 +298,70 @@ class RAGPipeline:
         with zero hallucination and exact inline citations.
         """
         q_tokens = set(tokenize(query))
+        stopwords = {
+            "what", "when", "where", "which", "who", "how", "does", "do", "is", "are",
+            "was", "were", "the", "and", "for", "with", "from", "that", "this", "our",
+            "your", "their", "have", "has", "into", "over", "under", "about", "than",
+        }
+        salient_q_tokens = {t for t in q_tokens if len(t) >= 2 and t not in stopwords} or q_tokens
+
+        def _is_heading_only(sent: str) -> bool:
+            s = sent.strip()
+            if s.startswith("#"):
+                return True
+            if re.match(r"^Section\s+\d+[:.\-\s]", s, flags=re.I) and len(s) < 95 and not re.search(r"\d+%|\$\d+|\d+\s*(ms|min|hour|day|ppm|mg|x)\b", s, flags=re.I):
+                return True
+            return False
+
+        def _score_sentence(sent: str, covered: set[str], rrf_score: float) -> tuple[float, set[str]]:
+            s_tokens = set(tokenize(sent))
+            overlap = salient_q_tokens & s_tokens
+            new_overlap = overlap - covered
+            has_data = 0.55 if re.search(r"\d+(?:,\d+)*(?:\.\d+)?%?|\$\d+", sent) else 0.0
+            score = (len(new_overlap) * 1.6) + (len(overlap) * 0.6) + has_data + (rrf_score * 1.5)
+            return score, overlap
+
         selected_points: list[tuple[float, int, str, HybridResult]] = []
+        covered_tokens: set[str] = set()
+        seen_clean: set[str] = set()
 
         for cite_idx, res in enumerate(results[:4], start=1):
-            sentences = [
+            raw_sentences = [
                 s.strip()
                 for s in re.split(r"(?<=[.!?])\s+|\n+", res.content)
                 if len(s.strip()) >= 25
             ]
-            if not sentences:
-                sentences = [res.content.strip()[:260]]
+            body_sentences = [s for s in raw_sentences if not _is_heading_only(s)]
+            sentences = body_sentences or raw_sentences or [res.content.strip()[:260]]
 
-            best_sent = sentences[0]
-            best_score = -1.0
-            for sent in sentences:
-                s_tokens = set(tokenize(sent))
-                overlap = len(q_tokens & s_tokens)
-                # Boost sentences containing numbers/metrics/SLAs/acronyms
-                has_data = 0.35 if re.search(r"\d+(?:\.\d+)?%?|\$\d+", sent) else 0.0
-                score = overlap + has_data + (res.rrf_score * 1.5)
-                if score > best_score:
-                    best_score = score
-                    best_sent = sent
+            max_picks = 2 if cite_idx <= 2 else 1
+            remaining = list(sentences)
+            for pick_num in range(max_picks):
+                if not remaining:
+                    break
+                best_idx = 0
+                best_score = -1.0
+                best_overlap: set[str] = set()
+                for idx_s, sent in enumerate(remaining):
+                    sc, ov = _score_sentence(sent, covered_tokens, res.rrf_score)
+                    if sc > best_score:
+                        best_score = sc
+                        best_idx = idx_s
+                        best_overlap = ov
 
-            cleaned = re.sub(r"\s+", " ", best_sent).strip()
-            if len(cleaned) > 320:
-                cleaned = cleaned[:317].rstrip() + "..."
-            selected_points.append((best_score, cite_idx, cleaned, res))
+                # Only pick a 2nd sentence from the same chunk if it adds new query coverage
+                if pick_num > 0 and len(best_overlap - covered_tokens) == 0:
+                    break
+
+                chosen = remaining.pop(best_idx)
+                cleaned = re.sub(r"\s+", " ", chosen).strip()
+                if len(cleaned) > 320:
+                    cleaned = cleaned[:317].rstrip() + "..."
+                if cleaned.lower() in seen_clean:
+                    continue
+                seen_clean.add(cleaned.lower())
+                covered_tokens |= best_overlap
+                selected_points.append((best_score, cite_idx, cleaned, res))
 
         top_doc = results[0]
         header = (

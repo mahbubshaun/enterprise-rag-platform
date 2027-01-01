@@ -22,13 +22,17 @@ interface QueryConsoleProps {
 const SUGGESTED_QUERIES: Record<string, string[]> = {
   'acme-fintech': [
     'What triggers circuit breaker error code CB-409 and how fast does failover occur?',
-    'What are our AES-256 encryption and SOC2 Type II RTO/RPO standards?',
+    'What was the root cause and fix for incident INC-2026-041 in EU SEPA clearing?',
+    'When does AML-TIER-3 trigger and what are our API v3.4 rate limits?',
     'Summarize enterprise ARR and Net Revenue Retention from our PostgreSQL contracts dump.',
+    'What exposure threshold triggers FX hedging rule FX-882?',
   ],
   'vanguard-biolabs': [
     'What is the dosage regimen and biomarker response rate for Compound VB-774?',
-    'How does Vanguard BioLabs enforce HIPAA and FDA 21 CFR Part 11 audit trails?',
-    'Which compound in the screening CSV has the lowest IC50 and highest selectivity?',
+    'What caused CAPA-418 during GMP-LOT-2026-19 HPLC testing and what changed?',
+    'Under SOP-LAB-309, what temperature excursion triggers a cold-chain alarm?',
+    'What is the minimum ctDNA coverage depth and turnaround time for NGS-PIPE-v4?',
+    'Which compound in batch 42 has the lowest IC50 and when does US-11842901-B2 expire?',
   ],
 }
 
